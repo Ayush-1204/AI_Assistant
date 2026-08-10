@@ -78,6 +78,14 @@ class ProviderRouter(BaseLLMProvider):
         # Health cache tracking internal up-states independently scaling away from requests payloads
         self._health_cache: dict[str, ProviderHealthCache] = {}
         self.budgets: dict[str, ProviderBudget] = {}
+
+        # Fix 9: Request-level available-providers cache (5s TTL)
+        # Prevents redundant concurrent health pings on every chat/stream_chat
+        # call within the same pipeline (e.g. UpfrontPlanner, Validator, Editor,
+        # PresentationPlanner all call _get_available_providers separately).
+        self._available_cache: dict[bool, tuple[list[str], float]] = {}
+        _AVAILABLE_CACHE_TTL = 5.0  # seconds
+        self._available_cache_ttl = _AVAILABLE_CACHE_TTL
         
         self.strategy_type = self.settings.routing_strategy
         self.strategy: RoutingStrategy
@@ -89,11 +97,11 @@ class ProviderRouter(BaseLLMProvider):
         self.intent_strategy = IntentBasedRoutingStrategy({
             "voice": ["groq-llama-3.1-8b-instant", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "ollama-default"],
             "dashboard": ["groq-llama-3.1-8b-instant", "groq-qwen3-32b", "gemini-3.1-flash-lite", "gemini-2.5-flash"],
-            "long_doc": ["openrouter-gpt-oss-120b", "gemini-3.5-flash", "gemini-2.5-flash"],
-            "coding": ["groq-qwen3.6-27b", "groq-qwen3-32b", "ollama-coder", "gemini-3.5-flash"],
-            "reasoning": ["groq-compound", "groq-compound-mini", "openrouter-gpt-oss-safeguard-20b", "gemini-3.5-flash"],
-            "vision": ["openrouter-orpheus-vl-english", "gemini-3.5-flash"],
-            "structured": ["gemini-3.1-flash-lite", "gemini-2.5-flash", "groq-llama-3.3-70b-versatile"],
+            "long_doc": ["groq-llama-3.3-70b-versatile", "gemini-3.5-flash", "openrouter-gpt-oss-120b", "gemini-2.5-flash"],
+            "coding": ["groq-qwen3-32b", "groq-qwen3.6-27b", "ollama-coder", "gemini-3.5-flash"],
+            "reasoning": ["groq-compound", "groq-compound-mini", "groq-llama-3.3-70b-versatile", "openrouter-gpt-oss-safeguard-20b", "gemini-3.5-flash"],
+            "vision": ["gemini-3.5-flash", "openrouter-orpheus-vl-english"],
+            "structured": ["groq-llama-3.1-8b-instant", "groq-llama-3.3-70b-versatile", "gemini-3.1-flash-lite", "gemini-2.5-flash"],
             "general": ["groq-llama-3.1-8b-instant", "groq-llama-3.3-70b-versatile", "gemini-flash", "groq-qwen3-32b", "ollama-default"]
         })
             
@@ -156,6 +164,15 @@ class ProviderRouter(BaseLLMProvider):
         return cache["is_healthy"]
 
     async def _get_available_providers(self, requires_vision: bool = False) -> list[str]:
+        # Fix 9: Return cached result if it's fresh enough (5s TTL)
+        # This stops the 10+ concurrent health pings per request that were
+        # causing the 'Provider health transition mapped' log spam.
+        cached = self._available_cache.get(requires_vision)
+        if cached is not None:
+            cached_list, cached_at = cached
+            if time.time() - cached_at < self._available_cache_ttl:
+                return cached_list
+
         local_override = getattr(self.settings, "LOCAL_ONLY_MODE", False)
         
         provider_names = [
@@ -181,6 +198,11 @@ class ProviderRouter(BaseLLMProvider):
                         vision_available.append(name)
                 except Exception:
                     pass
+        
+        # Cache both vision and non-vision results
+        self._available_cache[False] = (available, time.time())
+        if vision_available:
+            self._available_cache[True] = (vision_available, time.time())
                     
         # Give preference to vision models if requested. Fallback linearly if all vision orchestrators are down.
         if requires_vision and vision_available:

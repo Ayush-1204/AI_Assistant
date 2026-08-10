@@ -10,7 +10,13 @@ from app.services.ai.providers.base import BaseLLMProvider
 from app.services.ai.providers.exceptions import ProviderTransientError
 from app.services.ai.providers.metadata import ProviderMetadata
 
+import logging
 settings = get_settings()
+
+# Silence noisy Google GenAI Automatic Function Calling (AFC) logs
+logging.getLogger("google.genai").setLevel(logging.WARNING)
+logging.getLogger("google.genai.client").setLevel(logging.WARNING)
+logging.getLogger("google.genai._api_client").setLevel(logging.WARNING)
 
 
 class GeminiProvider(BaseLLMProvider):

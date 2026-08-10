@@ -240,3 +240,13 @@ This document aggregates the implementation plans and walkthrough summaries for 
     - `TimezoneTool`: Fetch localized global times.
     - `UnitConvertTool`: Standardized deterministic unit conversions.
   - Registered all new tools in `dependencies.py` and strictly enforced exact capability mappings in `upfront_planner.py`.
+
+## Phase 40: Unstable Performance Boost (Reverted)
+**Status**: `Reverted`
+- **Plan**: Aggressively optimize backend latency by introducing `FastPlanner` (zero-LLM task generation), forcing Groq priority routing over Gemini, and stripping out heavy fallback scrapers (Playwright/Discord) from `news_search`. 
+- **Implementation**: 
+  - Integrated `FastPlanner` into `executor.py` for rule-based planning.
+  - Rewrote `intent_classifier.py` and `router.py` to prioritize speed.
+  - Silenced Gemini SDK logs and removed news fallbacks.
+  - Fixed "Thinking..." UI avatar alignment in `chat_view.dart`.
+- **Outcome**: While latency improved, the quality of responses degraded because complex queries skipped essential LLM planning hops. The branch was archived to `unstable-performance-boost` and the primary branch was hard-reset to commit `f40d50e1dd41470013aaa98f50325bb99491352c` to restore the multi-LLM sequence.

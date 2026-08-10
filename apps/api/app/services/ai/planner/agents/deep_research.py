@@ -76,7 +76,7 @@ Verified Excerpts:
         try:
             final_report = await self.router._execute_with_router("chat", [{"role": "system", "content": final_prompt}], intent="long_doc")
             if hasattr(final_report, 'text'):
-                return final_report.text
+                return str(final_report.text)
             else:
                 return str(final_report)
         except Exception as e:

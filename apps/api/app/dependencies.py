@@ -511,12 +511,22 @@ def get_tool_orchestrator(
     from app.services.ai.tools.arxiv import ArxivTool
     from app.services.ai.tools.semantic_scholar import SemanticScholarTool
     from app.services.ai.tools.news_search import NewsSearchTool
+    from app.services.ai.tools.unit_convert import UnitConvertTool
+    from app.services.ai.tools.timezone_tool import TimezoneConvertTool
+    from app.services.ai.tools.clipboard_tool import ClipboardTool
+    from app.services.ai.tools.local_file_search import LocalFileSearchTool
+    from app.services.ai.tools.random_choice import RandomChoiceTool
+    from app.services.ai.tools.text_diff import TextDiffTool
     
     registry = ToolRegistry()
     registry.register(CurrentTimeTool())
     registry.register(WeatherTool())
     registry.register(CalculatorTool())
+    registry.register(UnitConvertTool())
+    registry.register(TimezoneConvertTool())
     registry.register(CodeInterpreterTool(settings.E2B_API_KEY))
+    registry.register(RandomChoiceTool())
+    registry.register(TextDiffTool())
     
     registry.register(WikipediaTool())
     registry.register(ImageSearchTool())
@@ -540,6 +550,8 @@ def get_tool_orchestrator(
     
     from app.services.ai.tools.vision_analysis import VisionAnalysisTool
     registry.register(VisionAnalysisTool())
+    registry.register(ClipboardTool())
+    registry.register(LocalFileSearchTool())
     
     if settings.GOOGLE_CLIENT_ID:
         oauth_repo = OAuthRepository(db)

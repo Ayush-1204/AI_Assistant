@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from typing import Any
 
 from app.config import settings
 from app.schemas.chat import Citation
@@ -7,6 +9,13 @@ from app.services.message_service import MessageService
 from app.services.retrieval.retrieval_service import RetrievalService
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Fix 10: Conversation summary cache
+# Key: conversation_id → summary string
+# Written by background task; read on next request. Zero blocking latency.
+# ---------------------------------------------------------------------------
+_summary_cache: dict[int, str] = {}
 
 
 class ContextBuilder:
@@ -106,6 +115,8 @@ class ContextBuilder:
             "- Code Quality: Ensure all code examples use the latest, most modern library syntax (e.g., OpenAI v1.x) and strictly avoid deprecated patterns.\n"
             "- Output Rules: Never explain your formatting. Never mention Markdown. Never mention LaTeX. Simply produce the correctly formatted response.\n"
             "7. EXECUTION PLAN: You may receive an UPFRONT EXECUTION PLAN at the bottom of your context. If provided, you MUST obey its output structure and execute its listed tool tasks BEFORE generating your final response.\n"
+            "8. ATTACHED DOCUMENTS: If the user asks you to read, summarize, or analyze a document they claim to have attached (e.g., 'what's in the pdf?', 'summarize the file'), you MUST verify that an `[Attached Document: filename]` tag exists in their prompt or recent context. If no such tag exists, DO NOT invoke the `search_documents` tool. Instead, inform the user that no document is attached to the current chat and ask them to upload it.\n"
+            "CRITICAL: NEVER mention internal metadata tags like `[Attached Document: filename]` in your response to the user. Speak naturally and politely.\n"
         ) + loc_str + name_str
         
         from datetime import datetime
@@ -198,25 +209,43 @@ class ContextBuilder:
                 clean_content = re.sub(r"!\[.*?\]\(data:image\/[^;]+;base64,[^\)]+\)", "[Attached Image]", msg.content)
                 processed_history.append({"role": msg.role, "content": clean_content, "images": msg_images})
                 
-        # --- Conversation Summarization Engine ---
-        # Instead of truncating past N messages, we compress the older half into a dense summary block
+        # --- Fix 10: Background Conversation Summarization Engine ---
+        # Use cached summary from previous request (zero latency).
+        # Fire a background task to generate summary for the NEXT request.
         MAX_TAIL = settings.max_history_messages
         if len(processed_history) > MAX_TAIL:
             old_messages = processed_history[:-MAX_TAIL]
             processed_history = processed_history[-MAX_TAIL:]
-            
-            try:
-                from app.dependencies import _router_instance
-                if _router_instance:
-                    clean_old = [{"role": m["role"], "content": m["content"]} for m in old_messages]
-                    compress_prompt = f"Summarize the core topics, user preferences, and established facts from these older conversation turns into a dense paragraph. Omit pleasantries:\\n\\n{clean_old}"
-                    summary = await _router_instance.chat([{"role": "user", "content": compress_prompt}], intent="general")
+
+            # Inject previously computed summary (from last request) if available
+            cached_summary = _summary_cache.get(conversation_id)
+            if cached_summary:
+                summary_block = f"\n\n=== PAST CONVERSATION SUMMARY ===\n{cached_summary}\n================================="
+                current_tokens += _estimate_tokens(summary_block)
+                system_blocks.append(summary_block)
+                logger.info(f"[ContextBuilder] Injected cached summary for conversation {conversation_id}")
+
+            # Fire-and-forget: compute summary for next request in background
+            async def _background_summarize(conv_id: int, old_msgs: list[dict]) -> None:
+                try:
+                    from app.dependencies import _router_instance
+                    if not _router_instance:
+                        return
+                    clean_old = [{"role": m["role"], "content": m["content"]} for m in old_msgs]
+                    compress_prompt = (
+                        f"Summarize the core topics, user preferences, and established facts from these older "
+                        f"conversation turns into a dense paragraph. Omit pleasantries:\n\n{clean_old}"
+                    )
+                    summary = await _router_instance.chat(
+                        [{"role": "user", "content": compress_prompt}], intent="general"
+                    )
                     if summary:
-                        summary_block = f"\\n\\n=== PAST CONVERSATION SUMMARY ===\\n{summary.strip()}\\n================================="
-                        current_tokens += _estimate_tokens(summary_block)
-                        system_blocks.append(summary_block)
-            except Exception as e:
-                logger.error(f"Progressive summarization failed: {e}")
+                        _summary_cache[conv_id] = summary.strip()
+                        logger.info(f"[ContextBuilder] Background summary cached for conversation {conv_id}")
+                except Exception as e:
+                    logger.warning(f"[ContextBuilder] Background summarization failed: {e}")
+
+            asyncio.create_task(_background_summarize(conversation_id, old_messages))
 
         # Process Tools budget
         tool_sections = []

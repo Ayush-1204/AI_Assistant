@@ -32,7 +32,7 @@ class DeepgramSTTProvider(BaseSTTProvider):
                 res.raise_for_status()
                 data = res.json()
                 transcript = data["results"]["channels"][0]["alternatives"][0]["transcript"]
-                return transcript
+                return str(transcript)
         except Exception as e:
             logger.error(f"Deepgram HTTP Error: {str(e)}")
             return ""

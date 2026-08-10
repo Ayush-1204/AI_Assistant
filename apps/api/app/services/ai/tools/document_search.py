@@ -44,6 +44,17 @@ class DocumentSearchTool(BaseTool):
             return "Execution error: Unknown user identity context."
             
         document_filename = kwargs.get("document_filename")
+        
+        # Hard fail-safe for when the LLM ignores the system prompt and tries to search for "the pdf"
+        # when the user asks "what's in the pdf?" but forgot to attach it.
+        generic_queries = {"pdf", "the pdf", "document", "the document", "file", "the file", "attached file", "attached document", "this pdf", "this document", "what's in the pdf", "what is in the pdf"}
+        if query.strip().lower() in generic_queries and not document_filename:
+            return (
+                "Execution error: You searched for a generic term without specifying a document_filename. "
+                "If the user asked about a document but you DO NOT see '[Attached Document: ...]' in the current conversation, "
+                "DO NOT attempt to search. Instead, reply directly to the user: 'You haven't attached a document yet. Please upload it first.'"
+            )
+            
         results = await self.retrieval_service.retrieve(
             query=query, 
             user_id=user_id,

@@ -1,5 +1,9 @@
+import asyncio
 import json
 import logging
+import re
+import time
+import typing
 from collections.abc import AsyncGenerator
 
 logger = logging.getLogger(__name__)
@@ -7,11 +11,13 @@ logger = logging.getLogger(__name__)
 from app.schemas.chat import Citation
 from app.schemas.message import MessageCreate, MessageRole
 from app.services.ai.context.context_builder import ContextBuilder
+from app.services.ai.intent_classifier import IntentClassifier
 from app.services.ai.memory.memory_service import MemoryService
 from app.services.ai.planner.agents.deep_research import DeepResearchAgent
 from app.services.ai.planner.executor import AgentExecutor
 from app.services.ai.planner.planner import Planner
 from app.services.ai.providers.base import BaseLLMProvider
+from app.services.ai.providers.router import ProviderRouter
 from app.services.ai.tools.orchestrator import ToolOrchestrator
 from app.services.conversation_service import ConversationService
 from app.services.message_service import MessageService
@@ -57,7 +63,6 @@ class AIService:
         user_name: str | None = None,
     ) -> tuple[str, list[Citation], dict]:
 
-        import time
         start_time = time.perf_counter()
 
         logger.info(f"[AIService] Non-streaming chat query received: '{prompt}'")
@@ -65,13 +70,26 @@ class AIService:
         if is_regenerate:
             await self.message_service.delete_last_n_messages(conversation_id, count=2)
             
-        import re
         clean_prompt = re.sub(r"!\[attachment\]\(data:image\/[^;]+;base64,[^\)]+\)", "[Attached Image]", prompt)
             
         await self.message_service.create(conversation_id, MessageCreate(role=MessageRole.USER, content=clean_prompt, images=images))
         await self.memory_service.process_message(user_id=user_id, message=clean_prompt)
 
-        messages, citations = await self.context_builder.build(user_id=user_id, conversation_id=conversation_id, query=prompt, location_lat=location_lat, location_lon=location_lon, user_name=user_name)
+        # Fix 8: Run context build + intent classification concurrently
+        if intent == "general":
+            (messages, citations), intent = await asyncio.gather(
+                self.context_builder.build(
+                    user_id=user_id, conversation_id=conversation_id, query=prompt,
+                    location_lat=location_lat, location_lon=location_lon, user_name=user_name
+                ),
+                IntentClassifier().classify(prompt, images=images)
+            )
+            logger.info(f"[AIService] Analyzed intent (parallel): '{intent}'")
+        else:
+            messages, citations = await self.context_builder.build(
+                user_id=user_id, conversation_id=conversation_id, query=prompt,
+                location_lat=location_lat, location_lon=location_lon, user_name=user_name
+            )
 
         strategy = await self._get_strategy()
         tool_extension = strategy.get_system_prompt_extension()
@@ -80,39 +98,21 @@ class AIService:
 
         context = {"user_id": user_id, "conversation_id": conversation_id, "images": images}
         tools_payload = strategy.get_tools_for_provider()
-        
-        # Override intent dynamically
-        if intent == "general":
-            from app.services.ai.intent_classifier import IntentClassifier
-            intent = await IntentClassifier().classify(prompt, images=images)
-            logger.info(f"[AIService] Analyzed intent: '{intent}'")
             
         logger.info(f"[AIService] Dispatching execution loop with intent: '{intent}'")
+        router_inst = typing.cast(ProviderRouter, self.provider)
+
         if intent == "VISION" and images:
-            import typing
-            from app.services.ai.providers.router import ProviderRouter
-            router_inst = typing.cast(ProviderRouter, self.provider)
-            
-            # OPTION B: Inject live image data specifically for the vision path
             if messages and messages[-1].get("role") == "user":
                 messages[-1]["images"] = images
-                logger.info(f"[AIService] DEBUG VISION: Injected {len(images)} images into live payload.")
-            
+                logger.info(f"[AIService] Injected {len(images)} images for vision path.")
             final_response = await router_inst.chat(messages, intent="vision")
         elif intent == "deep_research":
-            import typing
-
-            from app.services.ai.providers.router import ProviderRouter
-            router_inst = typing.cast(ProviderRouter, self.provider)
             agent = DeepResearchAgent(router_inst)
             final_response = await agent.run(prompt, context_messages=messages)
         elif intent == "swarm":
-            import typing
-            from app.services.ai.providers.router import ProviderRouter
             from app.services.ai.planner.agents.swarm.swarm import SwarmOrchestrator
             from app.services.ai.planner.agents.swarm.agents import router_agent
-            
-            router_inst = typing.cast(ProviderRouter, self.provider)
             swarm_engine = SwarmOrchestrator(router_inst)
             final_response = await swarm_engine.run(router_agent, messages)
         elif intent == "antigravity":
@@ -124,13 +124,12 @@ class AIService:
             executor = AgentExecutor(planner, self.tool_orchestrator, strategy, intent=intent)
             final_response = await executor.run(prompt, context, messages, tools_payload)
 
-        # Self-Correction Pass (Corrective RAG)
+        # Self-Correction Pass (Corrective RAG) — only when citations exist
         if final_response and len(citations) > 0 and intent != "deep_research":
             verify_msgs = [
                 {"role": "system", "content": "You are a critical RAG verification engine. If the Draft Answer hallucinates facts unsupported by the Context, output the EXACT FULL CORRECTED ANSWER. If it perfectly matches, return 'PASS'."},
                 {"role": "user", "content": f"Context: {messages[0].get('content')}\\n\\nDraft Answer: {final_response}"}
             ]
-            router_inst = typing.cast(ProviderRouter, self.provider)
             verification = await router_inst.chat(verify_msgs, intent="general")
             if verification.strip().upper() != "PASS":
                 final_response = verification
@@ -160,7 +159,6 @@ class AIService:
         user_name: str | None = None,
     ) -> AsyncGenerator[str, None]:
 
-        import time
         start_time = time.perf_counter()
 
         logger.info(f"[AIService] Streaming chat query received: '{prompt}'")
@@ -171,7 +169,22 @@ class AIService:
         await self.message_service.create(conversation_id, MessageCreate(role=MessageRole.USER, content=prompt, images=images))
         await self.memory_service.process_message(user_id=user_id, message=prompt)
 
-        messages, citations = await self.context_builder.build(user_id=user_id, conversation_id=conversation_id, query=prompt, location_lat=location_lat, location_lon=location_lon, user_name=user_name)
+        # Fix 8: Run context build + intent classification concurrently
+        # Both are independent I/O operations — overlap them to save 300–600ms
+        if intent == "general":
+            (messages, citations), intent = await asyncio.gather(
+                self.context_builder.build(
+                    user_id=user_id, conversation_id=conversation_id, query=prompt,
+                    location_lat=location_lat, location_lon=location_lon, user_name=user_name
+                ),
+                IntentClassifier().classify(prompt, images=images)
+            )
+            logger.info(f"[AIService] Analyzed streaming intent (parallel): '{intent}'")
+        else:
+            messages, citations = await self.context_builder.build(
+                user_id=user_id, conversation_id=conversation_id, query=prompt,
+                location_lat=location_lat, location_lon=location_lon, user_name=user_name
+            )
 
         strategy = await self._get_strategy()
         tool_extension = strategy.get_system_prompt_extension()
@@ -180,29 +193,18 @@ class AIService:
 
         yield f"data: {json.dumps({'type': 'citations', 'citations': [c.model_dump() for c in citations]})}\n\n"
 
-        context = {"user_id": user_id, "conversation_id": conversation_id, "lat": location_lat, "lon": location_lon}
+        context_payload = {"user_id": user_id, "conversation_id": conversation_id, "lat": location_lat, "lon": location_lon}
         tools_payload = strategy.get_tools_for_provider()
-        
-        # Override intent dynamically
-        if intent == "general":
-            from app.services.ai.intent_classifier import IntentClassifier
-            intent = await IntentClassifier().classify(prompt, images=images)
-            logger.info(f"[AIService] Analyzed streaming intent: '{intent}'")
-        
+
         logger.info(f"[AIService] Dispatching streaming execution loop with intent: '{intent}'")
         final_response = ""
-        
-        import asyncio
+        router_inst = typing.cast(ProviderRouter, self.provider)
+
         try:
             if intent == "VISION" and images:
-                import typing
-                from app.services.ai.providers.router import ProviderRouter
-                router_inst = typing.cast(ProviderRouter, self.provider)
-                
-                # OPTION B: Inject live image data specifically for the vision path
                 if messages and messages[-1].get("role") == "user":
                     messages[-1]["images"] = images
-                    logger.info(f"[AIService] DEBUG VISION: Injected {len(images)} images into live payload.")
+                    logger.info(f"[AIService] Injected {len(images)} images for vision path.")
                 
                 yield f"data: {json.dumps({'type': 'tool', 'name': 'Analyzing Image...'})}\n\n"
                 async for chunk in router_inst.stream_chat(messages, intent="vision"):
@@ -211,30 +213,23 @@ class AIService:
                         yield f"data: {payload}\n\n"
                         final_response += chunk
                 yield f"data: {json.dumps({'type': 'tool', 'name': 'Image Analysis completed.'})}\n\n"
+
             elif intent == "deep_research":
-                import typing
-    
-                from app.services.ai.providers.router import ProviderRouter
-                router_inst = typing.cast(ProviderRouter, self.provider)
                 agent = DeepResearchAgent(router_inst)
-                
                 yield f"data: {json.dumps({'type': 'tool', 'name': 'Initiating Multi-Hop Tavily Research...'})}\n\n"
                 final_response = await agent.run(prompt)
                 yield f"data: {json.dumps({'type': 'content', 'delta': final_response})}\n\n"
                 yield f"data: {json.dumps({'type': 'tool', 'name': 'Research completed.'})}\n\n"
+
             elif intent == "swarm":
-                import typing
-                from app.services.ai.providers.router import ProviderRouter
                 from app.services.ai.planner.agents.swarm.swarm import SwarmOrchestrator
                 from app.services.ai.planner.agents.swarm.agents import router_agent
-                
-                router_inst = typing.cast(ProviderRouter, self.provider)
                 swarm_engine = SwarmOrchestrator(router_inst)
-                
                 yield f"data: {json.dumps({'type': 'tool', 'name': 'Spinning up Multi-Agent Swarm (Router, Coder, Reviewer)'})}\n\n"
                 final_response = await swarm_engine.run(router_agent, messages)
                 yield f"data: {json.dumps({'type': 'content', 'delta': final_response})}\n\n"
                 yield f"data: {json.dumps({'type': 'tool', 'name': 'Swarm execution converged successfully.'})}\n\n"
+
             elif intent == "antigravity":
                 from app.services.ai.planner.agents.antigravity import AntigravityAgent
                 ag_agent = AntigravityAgent()
@@ -243,23 +238,23 @@ class AIService:
                         try:
                             delta = json.loads(chunk[6:])['delta']
                             final_response += delta
-                        except:
+                        except Exception:
                             pass
                     yield chunk
+
             else:
                 planner = Planner(self.provider, strategy, intent=intent)
                 executor = AgentExecutor(planner, self.tool_orchestrator, strategy, intent=intent)
                 
-                async for chunk in executor.stream_run(prompt, context, messages, tools_payload):
+                async for chunk in executor.stream_run(prompt, context_payload, messages, tools_payload):
                     if chunk.startswith("data: "):
                         try:
                             data_payload = json.loads(chunk[6:])
                             if "delta" in data_payload:
                                 final_response += data_payload['delta']
                             elif data_payload.get("type") == "presentation_node":
-                                # Accumulate JSON lines as the final text
                                 final_response += json.dumps(data_payload["node"]) + "\n"
-                        except:
+                        except Exception:
                             pass
                     yield chunk
                     

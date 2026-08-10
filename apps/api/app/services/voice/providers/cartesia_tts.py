@@ -16,7 +16,7 @@ class CartesiaTTSProvider(BaseTTSProvider):
     Sub-100ms Ultra-Low Latency TTS utilizing Cartesia's Sonic streaming WebSocket array.
     """
     
-    def __init__(self, api_key: str = None, voice_id: str = "694f9389-aac1-45b6-b726-9d9369183238"):
+    def __init__(self, api_key: str | None = None, voice_id: str = "694f9389-aac1-45b6-b726-9d9369183238"):
         self.api_key = api_key or getattr(settings, "CARTESIA_API_KEY", "")
         self.voice_id = voice_id
         # Cartesia WebSocket URL

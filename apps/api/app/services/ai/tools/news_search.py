@@ -431,40 +431,40 @@ class NewsSearchTool(BaseTool):
                         articles_raw[idx]["imageUrl"] = og_image
 
             # --- Phase 5: Discord Webhook Fallback for paywalled sites ---
-            # If cloudscraper failed (WAF block), let Discord's crawler fetch the og:image
-            still_missing = [(i, a) for i, a in enumerate(articles_raw) if not a["imageUrl"]]
-            from dotenv import load_dotenv
-            load_dotenv()
-            if still_missing and os.environ.get("DISCORD_WEBHOOK_URL") and os.environ.get("DISCORD_BOT_TOKEN"):
-                logger.info(f"[NewsSearch] Fallback: Using Discord to fetch {len(still_missing)} paywalled images")
-                discord_tasks = [_fetch_og_image_discord(str(a["url"])) for _, a in still_missing]
-                discord_results = await asyncio.gather(*discord_tasks, return_exceptions=True)
-                for (idx, _), d_img in zip(still_missing, discord_results):
-                    if isinstance(d_img, str) and d_img.startswith("http"):
-                        articles_raw[idx]["imageUrl"] = d_img
+            # REMOVED: Takes too long and causes 10s-15s stalls.
+            # still_missing = [(i, a) for i, a in enumerate(articles_raw) if not a["imageUrl"]]
+            # from dotenv import load_dotenv
+            # load_dotenv()
+            # if still_missing and os.environ.get("DISCORD_WEBHOOK_URL") and os.environ.get("DISCORD_BOT_TOKEN"):
+            #     logger.info(f"[NewsSearch] Fallback: Using Discord to fetch {len(still_missing)} paywalled images")
+            #     discord_tasks = [_fetch_og_image_discord(str(a["url"])) for _, a in still_missing]
+            #     discord_results = await asyncio.gather(*discord_tasks, return_exceptions=True)
+            #     for (idx, _), d_img in zip(still_missing, discord_results):
+            #         if isinstance(d_img, str) and d_img.startswith("http"):
+            #             articles_raw[idx]["imageUrl"] = d_img
 
             # --- Phase 6: Playwright Headless Browser Fallback (Ultimate Bypass) ---
-            # For aggressively protected sites (like CNBC/WSJ) that block both Cloudscraper and Discord
-            final_missing = [(i, a) for i, a in enumerate(articles_raw) if not a["imageUrl"]]
-            if final_missing:
-                logger.info(f"[NewsSearch] Ultimate Fallback: Using Playwright for {len(final_missing)} aggressively paywalled images")
-                from app.services.ai.tools.browser import PlaywrightBrowserTool
-                import re
-                browser_tool = PlaywrightBrowserTool()
-                
-                async def _playwright_extract(url_str: str) -> str | None:
-                    try:
-                        res = await browser_tool.execute({}, action="extract", url=url_str)
-                        m = re.search(r'\[META_IMAGE:\s*(https?://[^\]]+)\]', res)
-                        return m.group(1) if m else None
-                    except Exception:
-                        return None
-                        
-                pw_tasks = [_playwright_extract(str(a["url"])) for _, a in final_missing]
-                pw_results = await asyncio.gather(*pw_tasks, return_exceptions=True)
-                for (idx, _), pw_img in zip(final_missing, pw_results):
-                    if isinstance(pw_img, str) and pw_img.startswith("http") and "1x1" not in pw_img:
-                        articles_raw[idx]["imageUrl"] = pw_img
+            # REMOVED: Opening a headless browser for news articles takes 20-30s!
+            # final_missing = [(i, a) for i, a in enumerate(articles_raw) if not a["imageUrl"]]
+            # if final_missing:
+            #     logger.info(f"[NewsSearch] Ultimate Fallback: Using Playwright for {len(final_missing)} aggressively paywalled images")
+            #     from app.services.ai.tools.browser import PlaywrightBrowserTool
+            #     import re
+            #     browser_tool = PlaywrightBrowserTool()
+            #     
+            #     async def _playwright_extract(url_str: str) -> str | None:
+            #         try:
+            #             res = await browser_tool.execute({}, action="extract", url=url_str)
+            #             m = re.search(r'\[META_IMAGE:\s*(https?://[^\]]+)\]', res)
+            #             return m.group(1) if m else None
+            #         except Exception:
+            #             return None
+            #             
+            #     pw_tasks = [_playwright_extract(str(a["url"])) for _, a in final_missing]
+            #     pw_results = await asyncio.gather(*pw_tasks, return_exceptions=True)
+            #     for (idx, _), pw_img in zip(final_missing, pw_results):
+            #         if isinstance(pw_img, str) and pw_img.startswith("http") and "1x1" not in pw_img:
+            #             articles_raw[idx]["imageUrl"] = pw_img
 
             # --- Phase 7: Supplementary Image Search (Carousel Support) ---
             # Use DuckDuckGo Image Search to fetch 2 additional images per article for UI carousels
@@ -481,7 +481,13 @@ class NewsSearchTool(BaseTool):
                     return []
                     
             async def _fetch_supplementary_images(title: str) -> list[str]:
-                return await asyncio.to_thread(_fetch_supplementary_images_sync, title)
+                try:
+                    return await asyncio.wait_for(asyncio.to_thread(_fetch_supplementary_images_sync, title), timeout=4.0)
+                except asyncio.TimeoutError:
+                    logger.warning(f"[NewsSearch] DDGS supplementary image fetch timed out for '{title}'")
+                    return []
+                except Exception:
+                    return []
 
             supp_tasks = [_fetch_supplementary_images(str(a.get("title", ""))) for a in articles_raw]
             supp_results = await asyncio.gather(*supp_tasks, return_exceptions=True)

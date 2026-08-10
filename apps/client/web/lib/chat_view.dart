@@ -717,7 +717,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Container(
-                                  margin: const EdgeInsets.only(right: 16),
+                                  margin: const EdgeInsets.only(top: 10, right: 16),
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
                                     color: Theme.of(context)
@@ -899,6 +899,30 @@ class _ChatViewState extends ConsumerState<ChatView> {
                     
                     processedMsg = processedMsg.trim();
 
+                    Widget? attachWidget;
+                    List<Widget> attachments = [];
+                    if (!isAssistant) {
+                      for (var b64 in sentImagesB64) {
+                        attachments.add(_SentAttachmentPill(
+                          name: 'image', type: 'image', base64Data: b64, ext: 'png'
+                        ));
+                      }
+                    }
+                    for (var docName in attachedDocs) {
+                      String ext = docName.contains('.') ? docName.split('.').last.toLowerCase() : 'file';
+                      attachments.add(_SentAttachmentPill(
+                        name: docName, type: 'document', ext: ext
+                      ));
+                    }
+                    
+                    if (attachments.isNotEmpty) {
+                      attachWidget = Wrap(
+                        spacing: 4,
+                        runSpacing: 8,
+                        children: attachments,
+                      );
+                    }
+
                     return TweenAnimationBuilder<double>(
                       key: ValueKey("msg_${chatState.messages.length}_$index"),
                       tween: Tween<double>(begin: 0.0, end: 1.0),
@@ -913,41 +937,49 @@ class _ChatViewState extends ConsumerState<ChatView> {
                           ),
                         );
                       },
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 800),
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 24.0),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: isAssistant
-                                  ? MainAxisAlignment.start
-                                  : MainAxisAlignment.end,
-                              children: [
-                                if (isAssistant)
-                                  Container(
-                                    margin: const EdgeInsets.only(right: 16),
-                                    padding: const EdgeInsets.all(8),
-                                    decoration: BoxDecoration(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 24.0),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (isAssistant)
+                              Container(
+                                margin: const EdgeInsets.only(right: 16),
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .primary
+                                      .withValues(alpha: 0.15),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
                                       color: Theme.of(context)
                                           .colorScheme
                                           .primary
-                                          .withValues(alpha: 0.15),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary
-                                              .withValues(alpha: 0.3)),
-                                    ),
-                                    child: Icon(Icons.auto_awesome,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
-                                        size: 20),
-                                  ),
-                                Flexible(
-                                  child: Builder(
+                                          .withValues(alpha: 0.3)),
+                                ),
+                                child: Icon(Icons.auto_awesome,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                    size: 20),
+                              )
+                            else
+                              const SizedBox(width: 52),
+                            Flexible(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 800),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: Column(
+                                    crossAxisAlignment: isAssistant ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+                                    children: [
+                                      if (attachWidget != null && !isAssistant) ...[
+                                        attachWidget!,
+                                        const SizedBox(height: 4),
+                                      ],
+                                      Builder(
                                     builder: (context) {
                                         Widget mdBody;
                                         final parsedNodes = isAssistant ? StreamingParser.parseStream(processedMsg) : <PresentationNode>[];
@@ -1023,35 +1055,14 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                         );
                                         }
                                         
-                                        List<Widget> attachments = [];
-                                        if (!isAssistant) {
-                                          for (var b64 in sentImagesB64) {
-                                            attachments.add(_SentAttachmentPill(
-                                              name: 'image', type: 'image', base64Data: b64, ext: 'png'
-                                            ));
-                                          }
-                                        }
-                                        for (var docName in attachedDocs) {
-                                          String ext = docName.contains('.') ? docName.split('.').last.toLowerCase() : 'file';
-                                          attachments.add(_SentAttachmentPill(
-                                            name: docName, type: 'document', ext: ext
-                                          ));
-                                        }
-                                        
-                                        if (attachments.isNotEmpty) {
-                                          Widget attachWidget = Wrap(
-                                            spacing: 8,
-                                            runSpacing: 8,
-                                            children: attachments,
-                                          );
-                                          
+                                        if (attachWidget != null && isAssistant) {
                                           if (processedMsg.isEmpty) {
-                                            mdBody = attachWidget;
+                                            mdBody = attachWidget!;
                                           } else {
                                             mdBody = Column(
-                                              crossAxisAlignment: isAssistant ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+                                              crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
-                                                attachWidget,
+                                                attachWidget!,
                                                 const SizedBox(height: 12),
                                                 mdBody,
                                               ],
@@ -1170,30 +1181,31 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                         );
                                       }
                                     ),
-                                  ),
-                                if (!isAssistant)
-                                  Container(
-                                    margin: const EdgeInsets.only(left: 16),
-                                    padding: const EdgeInsets.all(8),
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.1),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.1)),
-                                    ),
-                                    child: Icon(Icons.person,
-                                        color:
-                                            Colors.white.withValues(alpha: 0.8),
-                                        size: 20),
-                                  ),
-                              ],
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          if (!isAssistant)
+                            Container(
+                              margin: const EdgeInsets.only(left: 16),
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.1),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.1)),
+                              ),
+                              child: Icon(Icons.person,
+                                  color: Colors.white.withValues(alpha: 0.8),
+                                  size: 20),
+                            )
+                          else
+                            const SizedBox(width: 52),
+                        ],
                       ),
-                    );
+                    ),
+                  );
                   },
                 );
               }),
@@ -2862,17 +2874,17 @@ class _UserMessageEditorState extends State<_UserMessageEditor> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: const Color(0xFF2A2A2A),
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(24),
-          topRight: Radius.circular(24),
-          bottomLeft: Radius.circular(24),
-          bottomRight: Radius.circular(4),
-        ),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(24),
+              topRight: Radius.circular(24),
+              bottomLeft: Radius.circular(24),
+              bottomRight: Radius.circular(4),
+            ),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
           TextField(
             controller: _controller,
             style: const TextStyle(color: Colors.white, fontSize: 15),
@@ -2941,56 +2953,70 @@ class _SentAttachmentPill extends StatelessWidget {
     else if (ext == 'txt') extColor = Colors.white70;
     else extColor = Colors.orangeAccent;
 
-    return Container(
-      margin: const EdgeInsets.only(right: 8, bottom: 8),
-      constraints: const BoxConstraints(maxWidth: 240),
-      width: type == 'image' ? 120 : null,
-      height: type == 'image' ? 120 : null,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
-        color: type == 'image' ? null : const Color(0xFF2C2C2C),
-        image: type == 'image' && base64Data != null
-            ? DecorationImage(
-                image: MemoryImage(base64Decode(base64Data!)),
-                fit: BoxFit.cover,
+    return GestureDetector(
+      onTap: type == 'image' && base64Data != null ? () {
+        showDialog(
+          context: context,
+          builder: (context) => Dialog(
+            backgroundColor: Colors.transparent,
+            insetPadding: const EdgeInsets.all(16),
+            child: InteractiveViewer(
+              child: Image.memory(base64Decode(base64Data!)),
+            ),
+          ),
+        );
+      } : null,
+      child: Container(
+        margin: const EdgeInsets.only(right: 8, bottom: 8),
+        constraints: const BoxConstraints(maxWidth: 240),
+        width: type == 'image' ? 100 : null,
+        height: type == 'image' ? 100 : null,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
+          color: type == 'image' ? null : const Color(0xFF2C2C2C),
+          image: type == 'image' && base64Data != null
+              ? DecorationImage(
+                  image: MemoryImage(base64Decode(base64Data!)),
+                  fit: BoxFit.cover,
+                )
+              : null,
+        ),
+        child: type != 'image'
+            ? Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: extColor.withValues(alpha: 0.5)),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(ext.toUpperCase(), style: TextStyle(color: extColor, fontSize: 8, fontWeight: FontWeight.bold)),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(name,
+                              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
+                          const SizedBox(height: 2),
+                          Text("DOCUMENT",
+                              style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 10, fontWeight: FontWeight.w500)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               )
             : null,
       ),
-      child: type != 'image'
-          ? Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: extColor.withValues(alpha: 0.5)),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(ext.toUpperCase(), style: TextStyle(color: extColor, fontSize: 8, fontWeight: FontWeight.bold)),
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(name,
-                            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis),
-                        const SizedBox(height: 2),
-                        Text("DOCUMENT",
-                            style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 10, fontWeight: FontWeight.w500)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : null,
     );
   }
 }

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import typing
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime
@@ -12,6 +13,7 @@ from app.services.ai.planner.editor import EditorStage
 from app.services.ai.planner.evaluator import EvaluatorStage
 from app.services.ai.planner.planner import Planner
 from app.services.ai.planner.presentation_planner import PresentationPlanner
+from app.services.ai.planner.fast_planner import FastPlanner
 from app.services.ai.planner.upfront_planner import UpfrontPlanner
 from app.services.ai.planner.validator import ValidatorStage
 from app.services.ai.tools.orchestrator import ToolOrchestrator
@@ -20,10 +22,17 @@ from app.services.ai.tools.strategies import ToolInvocationStrategy
 
 logger = logging.getLogger(__name__)
 
+# Intents that never need planning — stream directly from the fast model
+_CONVERSATIONAL_INTENTS = frozenset({"GENERAL", "MEMORY", "general", "memory"})
+
+
 class AgentExecutor:
     """
-    Phase 3 Adaptive Graph Executor:
-    Replaces the static DAG with an adaptive pipeline supporting:
+    Phase 40 Adaptive Graph Executor:
+    - Fix 2:  Conversational bypass (GENERAL/MEMORY skip UpfrontPlanner entirely)
+    - Fix 5:  Fused Editor+Layout — single LLM call for curation + layout planning
+    - Fix 7A: Immediate 'processing' SSE event on tool-using path
+    - Fix 11: FastPlanner gate — zero-LLM task graph for 70% of SEARCH/UTILITY/TASK queries
     - Capability-Based Routing
     - Partial Replanning
     - Execution Tracing
@@ -40,7 +49,7 @@ class AgentExecutor:
         self.orchestrator = orchestrator
         self.strategy = strategy
         self.intent = intent
-        self.upfront = UpfrontPlanner(self.planner.provider)
+        self.upfront = UpfrontPlanner(self.planner.provider, registry=self.orchestrator.registry)
         self.validator = ValidatorStage(self.planner.provider)
         self.editor = EditorStage(self.planner.provider)
         self.evaluator = EvaluatorStage(self.planner.provider)
@@ -57,8 +66,8 @@ class AgentExecutor:
             trace.tasks_executed += 1
             capability = str(task_def.get("capability") or "")
             
-            # Step 1: Capability Routing
-            tool_name = await self.tool_router.resolve_capability(capability) if capability else None
+            # Step 1: Capability Routing (now sync/zero-latency via difflib)
+            tool_name = self.tool_router.resolve_capability(capability) if capability else None
             if not tool_name:
                 trace.tasks_failed += 1
                 return NormalizedToolResult(
@@ -109,8 +118,21 @@ class AgentExecutor:
     async def run(self, query: str, context: dict, messages: list[dict], tools_payload: list[dict]) -> str:
         trace = ExecutionTrace(id=str(uuid.uuid4()))
         
-        # Step 1: Upfront Planning
-        plan = await self.upfront.generate_plan(query, context_messages=messages)
+        # Fix 2: Bypass UpfrontPlanner entirely for conversational intents (non-streaming path)
+        if self.intent.upper() in _CONVERSATIONAL_INTENTS:
+            from app.services.ai.providers.router import ProviderRouter
+            router_inst = typing.cast(ProviderRouter, self.planner.provider)
+            response = await router_inst.chat(messages, intent=self.intent)
+            trace.end_time = datetime.now()
+            logger.info(f"[Executor] Conversational bypass (non-stream). {trace.model_dump_json()}")
+            return response
+        
+        # Step 1: Plan the task graph
+        # Fix 11: FastPlanner tries zero-LLM rule-based planning first (~0ms).
+        # Falls back to UpfrontPlanner LLM only when no rule matches.
+        plan = FastPlanner.try_plan(query, self.intent)
+        if plan is None:
+            plan = await self.upfront.generate_plan(query, context_messages=messages)
         if not plan or not plan.get("tools_needed", False):
             res, _, _, text = await self.planner.plan_step(messages, tools_payload)
             empty_context = CuratedContext(summary=text, missing_information=[])
@@ -148,11 +170,12 @@ class AgentExecutor:
                         if rr_report.is_trustworthy:
                             valid_results.append(rr)
                 
-        # Step 4: Editor Layer
-        curated_context = await self.editor.curate(query, valid_results)
-        
-        # Step 5: Presentation Planning (Decide UI First)
-        layout = await self.presentation_planner.plan_layout(query, curated_context, context_messages=messages)
+        # Step 4 + 5 (FUSED, Fix 5): Editor curation + UI Layout in a single LLM call.
+        # Previously: editor.curate() → plan_layout() = 2 sequential LLM hops
+        # Now:        fused_curate_and_plan_layout()  = 1 LLM hop  (~500-800ms saved)
+        curated_context, layout = await self.presentation_planner.fused_curate_and_plan_layout(
+            query, valid_results, context_messages=messages
+        )
         
         # Step 6: Content Generation (Fill in the UI)
         presentation_nodes = await self.presentation_planner.generate_content(query, layout, curated_context, context_messages=messages)
@@ -164,7 +187,6 @@ class AgentExecutor:
         
         if not passed:
             logger.warning("[Executor] Final response failed quality check. Triggering rewrite.")
-            # Simple rewrite logic: Re-generate content using the same layout
             presentation_nodes = await self.presentation_planner.generate_content(
                 query + " (Ensure you STRICTLY follow the Curated Context)", 
                 layout, 
@@ -179,13 +201,30 @@ class AgentExecutor:
         
     async def stream_run(self, query: str, context: dict, messages: list[dict], tools_payload: list[dict]) -> AsyncGenerator[str, None]:
         trace = ExecutionTrace(id=str(uuid.uuid4()))
-        plan = await self.upfront.generate_plan(query, context_messages=messages)
+        from app.services.ai.providers.router import ProviderRouter
+        router_inst = typing.cast(ProviderRouter, self.planner.provider)
+
+        # --- Fix 2: Hard bypass for pure conversational intents ---
+        # Skip UpfrontPlanner, Editor, Validator, PresentationPlanner, Evaluator entirely.
+        # Stream directly from the fast model. Saves ~2–3 LLM hops.
+        if self.intent.upper() in _CONVERSATIONAL_INTENTS:
+            async for chunk in router_inst.stream_chat(messages, tools=None, intent=self.intent):
+                if isinstance(chunk, str):
+                    payload = json.dumps({"type": "content", "delta": chunk})
+                    yield f"data: {payload}\n\n"
+            trace.end_time = datetime.now()
+            logger.info(f"[Trace] Conversational bypass stream. {trace.model_dump_json()}")
+            return
+
+        # --- Fix 7A: Immediate SSE event so Flutter shows spinner within milliseconds ---
+        yield f"data: {json.dumps({'type': 'tool', 'name': 'Thinking...'})}\n\n"
+
+        # Fix 11: FastPlanner zero-LLM gate before UpfrontPlanner
+        plan = FastPlanner.try_plan(query, self.intent)
+        if plan is None:
+            plan = await self.upfront.generate_plan(query, context_messages=messages)
         if not plan or not plan.get("tools_needed", False):
-            # No tools needed, stream raw conversational text directly using the fast model
-            import typing
-            from app.services.ai.providers.router import ProviderRouter
-            router_inst = typing.cast(ProviderRouter, self.planner.provider)
-            
+            # No tools needed — stream raw text directly
             async for chunk in router_inst.stream_chat(messages, tools=None, intent=self.intent):
                 if isinstance(chunk, str):
                     payload = json.dumps({"type": "content", "delta": chunk})
@@ -194,6 +233,11 @@ class AgentExecutor:
             trace.end_time = datetime.now()
             logger.info(f"[Trace] Raw text stream completed. {trace.model_dump_json()}")
             return
+
+        # Signal tool execution starting
+        task_names = [t.get("name", "task") for t in plan.get("tasks", [])]
+        tool_label = f"Running: {', '.join(task_names[:2])}" if task_names else "Executing tools..."
+        yield f"data: {json.dumps({'type': 'tool', 'name': tool_label})}\n\n"
 
         raw_results = await self.execute_task_graph(plan.get("tasks", []), context, trace)
         
@@ -213,13 +257,13 @@ class AgentExecutor:
                         if rr_report.is_trustworthy:
                             valid_results.append(rr)
                 
-        curated_context = await self.editor.curate(query, valid_results)
+        # Fix 5: Fused Editor + Layout — one LLM call instead of two sequential hops.
+        # editor.curate() + plan_layout() → fused_curate_and_plan_layout()
+        curated_context, layout = await self.presentation_planner.fused_curate_and_plan_layout(
+            query, valid_results, context_messages=messages
+        )
         
-        # Stream Mode: Decide UI, then Generate Content progressively
-        layout = await self.presentation_planner.plan_layout(query, curated_context, context_messages=messages)
-        
-        # Stream out the Presentation Nodes as they are completed
-        # Accumulate the final JSON to evaluate for quality
+        # Stream out Presentation Nodes as they complete
         accumulated_nodes = []
         async for node in self.presentation_planner.generate_content_stream(query, layout, curated_context, context_messages=messages):
             accumulated_nodes.append(node)

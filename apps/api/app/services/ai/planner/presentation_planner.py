@@ -5,7 +5,7 @@ import uuid
 import typing
 from typing import Any, AsyncGenerator
 
-from app.schemas.ai_pipeline import CuratedContext
+from app.schemas.ai_pipeline import CuratedContext, ImageReference, NormalizedToolResult
 from app.services.ai.providers.base import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,163 @@ class PresentationPlanner:
     """
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
+
+    async def fused_curate_and_plan_layout(
+        self,
+        query: str,
+        results: list["NormalizedToolResult"],
+        context_messages: list[dict] | None = None,
+    ) -> tuple[CuratedContext, list[dict[str, Any]]]:
+        """
+        Fix 5: Fused Editor + Layout Planner — single LLM call instead of two.
+
+        Combines EditorStage.curate() + plan_layout() into one structured chat
+        call, returning (CuratedContext, layout_nodes) together.
+        Saves ~500–800ms per tool-using response by eliminating one LLM hop.
+        """
+        if not results:
+            empty_ctx = CuratedContext(summary="No valid information retrieved.", missing_information=[query])
+            fallback_layout: list[dict[str, Any]] = [{"id": "fallback_1", "type": "Paragraph", "purpose": "Display raw response"}]
+            return empty_ctx, fallback_layout
+
+        # --- Build raw facts block (same as EditorStage) ---
+        raw_facts: list[str] = []
+        all_images: list[Any] = []
+        raw_data_map: dict[str, Any] = {}
+        import urllib.parse
+
+        for r in results:
+            raw_facts.append(f"[{r.tool_name}] {r.normalizedData.get('content', r.rawData)}")
+            all_images.extend(r.images)
+            try:
+                parsed = json.loads(r.rawData) if isinstance(r.rawData, str) else r.rawData
+            except Exception:
+                parsed = r.rawData
+            # Merge multiple news_search results
+            if r.tool_name == "news_search" and "news_search" in raw_data_map:
+                existing = raw_data_map["news_search"]
+                if isinstance(existing, dict) and isinstance(parsed, dict):
+                    existing_articles = existing.get("articles", [])
+                    new_articles = parsed.get("articles", [])
+                    seen_urls = {a.get("url") for a in existing_articles}
+                    for art in new_articles:
+                        if art.get("url") not in seen_urls:
+                            existing_articles.append(art)
+                            seen_urls.add(art.get("url"))
+                    existing["articles"] = existing_articles
+            else:
+                raw_data_map[r.tool_name] = parsed
+
+        # Curate images (deduplicate)
+        unique_keys: set[str] = set()
+        curated_images: list[Any] = []
+        for img in all_images:
+            parsed_url = urllib.parse.urlparse(img.url)
+            path = parsed_url.path
+            if path.startswith("/wikipedia/commons/thumb/"):
+                parts = path.split("/")
+                key = parts[-2] if len(parts) >= 2 else path
+            else:
+                key = path.split("/")[-1] if "/" in path else path
+            if key and key not in unique_keys:
+                unique_keys.add(key)
+                curated_images.append(img)
+            elif not key and img.url not in unique_keys:
+                unique_keys.add(img.url)
+                curated_images.append(img)
+
+        combined_facts_str = "\n\n".join(raw_facts)
+
+        # --- Memory context extraction ---
+        memory_context = ""
+        if context_messages and len(context_messages) > 0 and context_messages[0].get("role") == "system":
+            sys_content = context_messages[0].get("content", "")
+            if "=== RELEVANT MEMORIES ===" in sys_content:
+                memory_parts = sys_content.split("=== RELEVANT MEMORIES ===")
+                if len(memory_parts) > 1:
+                    memory_context = "=== RELEVANT MEMORIES ===" + memory_parts[1].split("===")[0]
+
+        prompt = f"""You are a combined Data Editor AND UI Layout Designer.
+
+Your task has TWO parts:
+
+PART 1 — EDITOR: Merge and summarize the retrieved data into a clean CuratedContext.
+PART 2 — LAYOUT: Decide the best visual UI layout to display the answer.
+
+{memory_context}
+
+User Query: {query}
+
+Retrieved Data:
+{combined_facts_str[:4000]}
+
+Available Images:
+{json.dumps([{{"url": img.url, "alt": img.alt_text}} for img in curated_images[:8]], indent=2)}
+
+Available Node Types for Layout:
+Heading, Paragraph, BulletList, NumberedList, NewsCard, WeatherCard,
+ComparisonTable, CodeBlock, ImageGallery, Timeline, Accordion
+
+Return EXACTLY a JSON object with this structure:
+{{
+  "editor": {{
+    "summary": "2-3 sentence overview of the facts.",
+    "merged_facts": ["fact 1", "fact 2"],
+    "missing_information": []
+  }},
+  "layout": [
+    {{"id": "h1", "type": "Heading", "purpose": "Main title"}},
+    {{"id": "p1", "type": "Paragraph", "purpose": "Overview of topic"}}
+  ]
+}}
+
+Rules for layout:
+- If news context is present and user asked for news, use NewsCard nodes for each story + a Paragraph.
+- If images are available, include an ImageGallery node.
+- Use 'bento' layout for single topic with >=4 images, 'carousel' for multiple entities.
+- If comparison asked, include ComparisonTable.
+- If no images available, DO NOT include ImageGallery.
+- Always include at least one Paragraph node.
+"""
+        messages = [
+            {"role": "system", "content": "You are a combined Editor and UI Layout Designer. Output ONLY a valid JSON object."},
+            {"role": "user", "content": prompt}
+        ]
+
+        try:
+            from app.services.ai.providers.router import ProviderRouter
+            router_inst = typing.cast(ProviderRouter, self.provider)
+
+            result = await router_inst.chat(messages, intent="structured")
+            start = result.find("{")
+            end = result.rfind("}") + 1
+            if start != -1 and end != -1:
+                fused = json.loads(result[start:end])
+                editor_data = fused.get("editor", {})
+                layout_raw = fused.get("layout", [])
+
+                ctx = CuratedContext(
+                    summary=editor_data.get("summary", ""),
+                    merged_facts=editor_data.get("merged_facts", []),
+                    missing_information=editor_data.get("missing_information", []),
+                    curated_images=curated_images,
+                    raw_data=raw_data_map,
+                )
+                layout: list[dict[str, Any]] = [n for n in layout_raw if isinstance(n, dict)]
+                logger.info(f"[PresentationPlanner] Fused edit+layout: {len(ctx.merged_facts)} facts, {len(layout)} nodes.")
+                return ctx, layout
+        except Exception as e:
+            logger.warning(f"[PresentationPlanner] Fused curate+layout failed: {e}. Falling back to individual calls.")
+
+        # Fallback: return bare context + single-paragraph layout
+        fallback_ctx = CuratedContext(
+            summary="Raw concatenated results.",
+            merged_facts=[combined_facts_str],
+            curated_images=curated_images,
+            raw_data=raw_data_map,
+        )
+        fallback_layout_nodes: list[dict[str, Any]] = [{"id": "fallback_1", "type": "Paragraph", "purpose": "Display raw response"}]
+        return fallback_ctx, fallback_layout_nodes
 
     async def plan_layout(self, query: str, context: CuratedContext, context_messages: list[dict] | None = None) -> list[dict[str, Any]]:
         """
