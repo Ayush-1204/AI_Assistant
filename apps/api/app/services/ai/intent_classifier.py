@@ -1,4 +1,4 @@
-﻿"""
+"""
 Intent Classifier - Phase 40 Regex-First, LLM-Fallback.
 
 CRITICAL ORDERING RULE:
@@ -90,6 +90,18 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         "habit tracker", "create a note", "take a note",
     ]),
 
+    # MEMORY - placed before SEARCH so "who is my" catches before "who is"
+    ("MEMORY", [
+        "what is my ", "what's my ", "who is my ", "who's my ",
+        "do i like", "do i have", "what do i ", "what are my ",
+        "remember my", "remember that i", "you know my",
+        "my wife", "my husband", "my partner", "my brother", "my sister",
+        "my mom", "my dad", "my friend",
+        "my name", "my age", "my birthday", "my address", "my phone",
+        "my email", "my job", "my company", "my city", "my country",
+        "my favorite", "my preference", "i told you", "i said i",
+    ]),
+
     # SEARCH before UTILITY - critical ordering fix
     ("SEARCH", [
         # Weather
@@ -115,6 +127,7 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         "search the web", "browse for",
         # Live lookups
         "latest in ", "what's happening", "who is leading", "who won the",
+        "who is ", "where is ",
     ]),
 
     # UTILITY after SEARCH - "what is" removed (too broad)
@@ -132,18 +145,6 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         "how do i convert", "% of ", "percent of ",
         "square root", "factorial",
         "binary to", "hex to", "decimal to",
-    ]),
-
-    # MEMORY - late to avoid clashing with UTILITY
-    ("MEMORY", [
-        "what is my ", "what's my ", "who is my ", "who's my ",
-        "do i like", "do i have", "what do i ", "what are my ",
-        "remember my", "remember that i", "you know my",
-        "my wife", "my husband", "my partner", "my brother", "my sister",
-        "my mom", "my dad", "my friend",
-        "my name", "my age", "my birthday", "my address", "my phone",
-        "my email", "my job", "my company", "my city", "my country",
-        "my favorite", "my preference", "i told you", "i said i",
     ]),
 ]
 
