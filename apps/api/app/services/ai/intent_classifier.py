@@ -222,7 +222,7 @@ class IntentClassifier:
             end = result.rfind("}") + 1
             if start != -1 and end > start:
                 parsed = json.loads(result[start:end])
-                intent = parsed.get("intent", "GENERAL").strip().upper()
+                intent = str(parsed.get("intent", "GENERAL")).strip().upper()
                 valid = {"TASK", "MEMORY", "CALENDAR", "SEARCH", "GENERAL", "ANTIGRAVITY", "SWARM", "UTILITY"}
                 if intent in valid:
                     logger.info(f"[IntentClassifier] LLM -> {intent}")

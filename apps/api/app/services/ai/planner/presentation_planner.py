@@ -176,7 +176,7 @@ Retrieved Data:
 {combined_facts_str[:4000]}
 
 Available Images:
-{json.dumps([{{"url": img.url, "alt": img.alt_text}} for img in curated_images[:8]], indent=2)}
+{json.dumps([{"url": img.url, "alt": img.alt_text} for img in curated_images[:8]], indent=2)}
 
 Available Node Types for Layout:
 Heading, Paragraph, BulletList, NumberedList, NewsCard, WeatherCard,
