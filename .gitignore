@@ -83,3 +83,14 @@ token.json
 # Temp dart files
 *_old.dart
 missing.dart
+
+# Local data, debug dumps and scratch files (never commit)
+.chrome_profile/
+apps/api/data/
+apps/api/storage/
+*_debug.txt
+scratch_*.py
+temp_*.py
+test_models.txt
+apps/client/web/fix.py
+apps/client/web/test*.dart
