@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="690" viewBox="0 0 1200 690" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#7C8597"/>
+    </marker>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.03"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="690" rx="24" fill="#0B0D12"/>
+  <rect width="1200" height="690" rx="24" fill="url(#grid)"/>
+
+  <text x="40" y="54" font-size="26" font-weight="700" fill="#F2F4F8">How the pieces fit</text>
+  <text x="1160" y="54" font-size="15" fill="#7C8597" text-anchor="end">one Flutter client · one FastAPI service · one Postgres</text>
+
+  <!-- ============ CLIENT ============ -->
+  <rect x="40" y="90" width="300" height="560" rx="18" fill="#11151D" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <rect x="40" y="90" width="300" height="6" rx="3" fill="#22D3EE"/>
+  <text x="64" y="132" font-size="20" font-weight="700" fill="#F2F4F8">Flutter client</text>
+  <text x="64" y="154" font-size="13.5" fill="#8A93A6">Web · Riverpod · Dio · fl_chart</text>
+  <g font-size="14.5" fill="#D7DBE6">
+    <rect x="60" y="174" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="200">Workspace dashboard</text>
+    <rect x="60" y="226" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="252">Chat with history and edits</text>
+    <rect x="60" y="278" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="304">Voice mode (live orb)</text>
+    <rect x="60" y="330" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="356">Library: images, PDFs, docs</text>
+    <rect x="60" y="382" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="408">Notes · Tasks · Calendar</text>
+    <rect x="60" y="434" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="460">Scheduled jobs</text>
+    <rect x="60" y="486" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.08"/>
+    <text x="78" y="512">Markdown + LaTeX renderer</text>
+    <rect x="60" y="538" width="260" height="42" rx="10" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-opacity="0.5"/>
+    <text x="78" y="564" font-weight="600" fill="#F2F4F8">Widgets engine (20 types)</text>
+  </g>
+  <text x="64" y="620" font-size="13" fill="#8A93A6">Glassmorphism UI, hover-zoom images,</text>
+  <text x="64" y="638" font-size="13" fill="#8A93A6">galleries and carousels</text>
+
+  <!-- client <-> api -->
+  <line x1="346" y1="370" x2="414" y2="370" stroke="#7C8597" stroke-width="2" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <g font-size="12.5" fill="#AEB5C4" text-anchor="middle" font-weight="600">
+    <text x="380" y="330">REST</text>
+    <text x="380" y="348">SSE</text>
+    <text x="380" y="400">WebSocket</text>
+  </g>
+
+  <!-- ============ BACKEND ============ -->
+  <rect x="420" y="90" width="380" height="560" rx="18" fill="#11151D" stroke="#8B5CF6" stroke-opacity="0.6"/>
+  <rect x="420" y="90" width="380" height="6" rx="3" fill="#8B5CF6"/>
+  <text x="444" y="132" font-size="20" font-weight="700" fill="#F2F4F8">FastAPI backend</text>
+  <text x="444" y="154" font-size="13.5" fill="#8A93A6">Python 3.12 · async SQLAlchemy · JWT auth</text>
+
+  <rect x="440" y="172" width="340" height="78" rx="12" fill="#8B5CF6" fill-opacity="0.08" stroke="#8B5CF6" stroke-opacity="0.25"/>
+  <text x="458" y="198" font-size="15.5" font-weight="700" fill="#E9E3FF">API routers</text>
+  <text x="458" y="220" font-size="13" fill="#AEB5C4">auth · chat · voice · conversations · documents</text>
+  <text x="458" y="238" font-size="13" fill="#AEB5C4">notes · tasks · reminders · dashboard · market</text>
+
+  <rect x="440" y="264" width="340" height="164" rx="12" fill="#8B5CF6" fill-opacity="0.13" stroke="#8B5CF6" stroke-opacity="0.5"/>
+  <text x="458" y="290" font-size="15.5" font-weight="700" fill="#E9E3FF">AI pipeline</text>
+  <g font-size="13.5" fill="#E6E8EE" text-anchor="middle">
+    <rect x="456" y="304" width="152" height="50" rx="9" fill="#0B0D12" fill-opacity="0.6"/>
+    <text x="532" y="334">Intent classifier</text>
+    <rect x="612" y="304" width="152" height="50" rx="9" fill="#0B0D12" fill-opacity="0.6"/>
+    <text x="688" y="334">Context builder</text>
+    <rect x="456" y="362" width="152" height="50" rx="9" fill="#0B0D12" fill-opacity="0.6"/>
+    <text x="532" y="392">Upfront planner</text>
+    <rect x="612" y="362" width="152" height="50" rx="9" fill="#0B0D12" fill-opacity="0.6"/>
+    <text x="688" y="384">Executor +</text>
+    <text x="688" y="401">validator</text>
+  </g>
+
+  <rect x="440" y="442" width="340" height="88" rx="12" fill="#8B5CF6" fill-opacity="0.08" stroke="#8B5CF6" stroke-opacity="0.25"/>
+  <text x="458" y="468" font-size="15.5" font-weight="700" fill="#E9E3FF">Tool orchestrator</text>
+  <text x="458" y="490" font-size="13" fill="#AEB5C4">25+ tools · parallel calls · per-tool timeouts</text>
+  <text x="458" y="508" font-size="13" fill="#AEB5C4">SSRF guard · prompt-injection scanner</text>
+
+  <rect x="440" y="544" width="340" height="88" rx="12" fill="#8B5CF6" fill-opacity="0.08" stroke="#8B5CF6" stroke-opacity="0.25"/>
+  <text x="458" y="570" font-size="15.5" font-weight="700" fill="#E9E3FF">Scheduler &amp; reflection loop</text>
+  <text x="458" y="592" font-size="13" fill="#AEB5C4">cron jobs · reminders · push / email notices</text>
+  <text x="458" y="610" font-size="13" fill="#AEB5C4">runs in-process, no message broker</text>
+
+  <!-- api -> right side -->
+  <g stroke="#7C8597" stroke-width="2" marker-end="url(#arr)">
+    <line x1="806" y1="165" x2="874" y2="165"/>
+    <line x1="806" y1="316" x2="874" y2="316"/>
+    <line x1="806" y1="442" x2="874" y2="442"/>
+    <line x1="806" y1="578" x2="874" y2="578"/>
+  </g>
+
+  <!-- ============ RIGHT ============ -->
+  <rect x="880" y="90" width="280" height="150" rx="16" fill="#11151D" stroke="#F472B6" stroke-opacity="0.55"/>
+  <rect x="880" y="90" width="6" height="150" rx="3" fill="#F472B6"/>
+  <text x="904" y="124" font-size="17" font-weight="700" fill="#F2F4F8">LLM provider router</text>
+  <text x="904" y="150" font-size="14" fill="#F9C6E1">Groq · Gemini · OpenRouter</text>
+  <text x="904" y="170" font-size="14" fill="#F9C6E1">Ollama (local)</text>
+  <text x="904" y="198" font-size="13" fill="#8A93A6">picks a model per intent, health</text>
+  <text x="904" y="216" font-size="13" fill="#8A93A6">checks, retries, falls back</text>
+
+  <rect x="880" y="256" width="280" height="120" rx="16" fill="#11151D" stroke="#F59E0B" stroke-opacity="0.55"/>
+  <rect x="880" y="256" width="6" height="120" rx="3" fill="#F59E0B"/>
+  <text x="904" y="290" font-size="17" font-weight="700" fill="#F2F4F8">PostgreSQL + pgvector</text>
+  <text x="904" y="316" font-size="13" fill="#8A93A6">users · conversations · messages</text>
+  <text x="904" y="334" font-size="13" fill="#8A93A6">memories · document chunks</text>
+  <text x="904" y="352" font-size="13" fill="#8A93A6">tasks · notes · jobs · habits</text>
+
+  <rect x="880" y="392" width="280" height="110" rx="16" fill="#11151D" stroke="#34D399" stroke-opacity="0.55"/>
+  <rect x="880" y="392" width="6" height="110" rx="3" fill="#34D399"/>
+  <text x="904" y="426" font-size="17" font-weight="700" fill="#F2F4F8">Voice</text>
+  <text x="904" y="452" font-size="13" fill="#8A93A6">STT: Whisper large-v3-turbo</text>
+  <text x="904" y="470" font-size="13" fill="#8A93A6">TTS: Deepgram · ElevenLabs</text>
+  <text x="904" y="488" font-size="13" fill="#8A93A6">Groq Orpheus · Edge TTS</text>
+
+  <rect x="880" y="518" width="280" height="132" rx="16" fill="#11151D" stroke="#60A5FA" stroke-opacity="0.55"/>
+  <rect x="880" y="518" width="6" height="132" rx="3" fill="#60A5FA"/>
+  <text x="904" y="552" font-size="17" font-weight="700" fill="#F2F4F8">Integrations</text>
+  <text x="904" y="578" font-size="13" fill="#8A93A6">Google Calendar · Gmail · Drive</text>
+  <text x="904" y="596" font-size="13" fill="#8A93A6">Tavily · DuckDuckGo · Wikipedia</text>
+  <text x="904" y="614" font-size="13" fill="#8A93A6">arXiv · E2B sandbox · Wolfram</text>
+  <text x="904" y="632" font-size="13" fill="#8A93A6">Open-Meteo · Playwright browser</text>
+</svg>

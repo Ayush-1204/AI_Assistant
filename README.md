@@ -1,95 +1,148 @@
 <div align="center">
-  <img alt="Project Aiden" src="https://via.placeholder.com/400x150/000000/FFFFFF?text=AIDEN+AI" width="400">
 
-  <p><i>The Omnipresent Local-First Assistant.</i></p>
+<img src="docs/assets/banner.svg" alt="Aiden: your personal AI that talks, plans, remembers and shows its answers as live, interactive widgets" width="100%">
 
-  <p>
-    <img src="https://img.shields.io/badge/project-Aiden-blue" alt="Project">
-    <img src="https://img.shields.io/badge/python-%3E%3D3.12-blue" alt="Python">
-    <img src="https://img.shields.io/badge/flutter-Web%20%7C%20iOS%20%7C%20Android-cyan" alt="Flutter">
-    <img src="https://img.shields.io/badge/database-PostgreSQL%20%7C%20pgvector-orange" alt="Tech">
-    <a href="#"><img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License"></a>
-  </p>
+<br>
+
+<img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
+<img src="https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white" alt="FastAPI">
+<img src="https://img.shields.io/badge/Flutter-Web-02569B?logo=flutter&logoColor=white" alt="Flutter">
+<img src="https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL + pgvector">
+<img src="https://img.shields.io/badge/LLMs-Gemini%20·%20Groq%20·%20OpenRouter%20·%20Ollama-8B5CF6" alt="LLM providers">
+
 </div>
 
----
+**Aiden** is a full-stack personal AI assistant. You chat with it or talk to it, and it searches the web, reads your documents, manages your calendar and tasks, runs code, and remembers what matters about you. Instead of walls of text, it answers with image galleries, charts, flowcharts and 3D models you can interact with, right inside the conversation.
 
-> **Personal AI, unified across endpoints.**
-> Aiden bridges the gap between cloud-reliant wrappers and inflexible local LLMs by dynamically orchestrating compute where it belongs. Featuring real-time Voice Streaming with **Fast Brain zero-latency Audio presence**, automated Daily Schedulers, and RAG contextual execution engines.
+## ✨ What Aiden can do
 
-## Why This Architecture?
+| | |
+|---|---|
+| 💬 **Chat that streams** | Token-by-token replies with markdown, LaTeX, code highlighting, tables and image galleries. Edit or regenerate any message. |
+| 🎙️ **Voice mode** | Hands-free conversation with a live animated orb. Speech is transcribed by Whisper and answered out loud with a four-provider TTS fallback chain. |
+| 🧠 **Long-term memory** | Facts about you are pulled out of conversations in the background and used to personalise later answers. |
+| 📚 **Your documents** | Upload PDFs, DOCX, TXT or MD. They are chunked, embedded and searched with hybrid vector + keyword retrieval. |
+| 🛠️ **25+ tools** | Web, news and image search, Wikipedia, arXiv, Wolfram Alpha, weather, a Python sandbox, a headless browser, Google Calendar / Gmail / Drive / Tasks and more. |
+| 📊 **Interactive widgets** | 20 widget types: charts, flowcharts, sankeys, gauges, stock cards, 3D molecules, quizzes and more. |
+| 📰 **Location-aware briefings** | News and answers prefer what is local to you, then national, then global. |
+| ⏰ **Proactive jobs** | Cron-style scheduled tasks and reminders that run on their own and notify you. |
+| 🖥️ **Desktop control** | On Windows it can launch apps and adjust volume and brightness. |
+| 🎨 **Image generation** | Create or edit images from a prompt, saved straight to your library. |
+| 🔒 **Security built in** | JWT auth, SSRF protection on every fetch, a prompt-injection scanner, and remote skill installs off by default. |
 
-Existing consumer AI assistants force users entirely onto the cloud. We built this ecosystem utilizing **Domain-Driven Design (DDD)** on FastAPI alongside a fully modular Flutter multi-platform toolkit to ensure that tools, documents, context, and integrations run natively local-first. We actively implement optimized routing heuristics:
+## 🔄 How it works
 
-- **Fast Brain / Slow Brain Presence:** While deep Vector-DB searches block thread execution, ultra-low-latency `EdgeTTS` injections run asynchronously to drop `Time-To-First-Audio (TTFA)` drastically for realistic human-like voice conversations.
-- **Unified Proactive Engine:** Native integration with asynchronous PostgreSQL-backed Daemon Schedulers. The system doesn't just wait for questions—it autonomously executes timed behaviors and emits push/email notifications without needing external message brokers.
-- **Provider Agnostic Tool Calling:** Dynamic API binding over standard and non-standard native models (`gemini-2.5-flash-native`, `OllamaLlama3`, `Groq`).
+<img src="docs/assets/flow.svg" alt="Request flow: you ask, Aiden understands, plans, acts with tools, streams the answer, and remembers" width="100%">
 
-## Tech Stack Overview
+A classifier routes each message to the right path. Everyday questions go through the planner and executor. Images go to a vision model, `deep research` runs multi-hop research, and coding tasks can use a multi-agent swarm or the cloud sandbox. Every LLM call goes through a **provider router** that picks a model for the intent (fast, coding, reasoning, vision, long documents) and falls back to the next provider if one fails or hits a rate limit.
 
-| Domain | Tech | Responsibilities |
-|---|---|---|
-| **Frontend Runtime** | **Flutter (Web/Mobile)** | Cross-platform glassmorphism UI, WebSockets Audio Processing, 16kHz DSP noise-suppressed capturing |
-| **Backend API** | **FastAPI (Python 3.12)** | Asynchronous endpoints, WebSockets controllers, Auth routing |
-| **Memory / Graph** | **PostgreSQL & pgvector** | Full-text relational state tracking combined with Dense Semantic vectors |
-| **Generative Brain** | **Native Async Orchestrator** | Custom routing pipeline with Fallback-capable Exponential Backoffs for Gemini, OpenAI, Groq, local Ollama |
-| **Task Queue** | **Native Asyncio Poller** | Persistent cron-job schedulers and background tasks utilizing `FOR UPDATE SKIP LOCKED` and `croniter` |
+## 📊 Answers you can touch
 
-## Quick Start
-*Boot the ecosystem locally:*
+<img src="docs/assets/widgets.svg" alt="Examples of interactive widgets: charts, flowcharts, sankey, gauge, 3D molecule, stock card, network graph and quiz" width="100%">
 
-### Backend Bootstrapping
+Ask *"explain how TCP handshakes work"* and you get a flowchart you can step through. *"Compare these phones"* gives you a chart. *"Show me caffeine"* gives you a molecule you can rotate.
+
+## 🎙️ Voice mode
+
+<img src="docs/assets/voice.svg" alt="Voice pipeline: microphone to Whisper speech-to-text, to Aiden, to a text-to-speech fallback chain, to the speaker" width="100%">
+
+A **fast brain** speaks a short filler the moment you stop talking, so there is no dead air while the full pipeline fetches results. The answer is then spoken sentence by sentence as it streams.
+
+## 🏗️ Architecture
+
+<img src="docs/assets/architecture.svg" alt="Architecture: Flutter client talks to the FastAPI backend over REST, SSE and WebSocket; the backend uses an LLM provider router, PostgreSQL with pgvector, voice providers and external integrations" width="100%">
+
+## 🧰 Tech stack
+
+| Layer | Technology |
+|---|---|
+| **Frontend** | Flutter (web), Riverpod, Dio, fl_chart, flutter_markdown, flutter_math, Syncfusion PDF viewer |
+| **Backend** | FastAPI, Python 3.12, Pydantic v2, async SQLAlchemy 2, Alembic, structlog |
+| **Database** | PostgreSQL 17 with pgvector (Docker) |
+| **LLMs** | Google Gemini, Groq (GPT-OSS, Qwen), OpenRouter, Ollama for local models |
+| **Retrieval** | Gemini / Ollama embeddings, pgvector + keyword search fused with Reciprocal Rank Fusion |
+| **Voice** | Groq Whisper (STT) · Deepgram Aura, ElevenLabs, Groq Orpheus, Edge TTS |
+| **Tools** | Tavily, DuckDuckGo, Playwright, E2B, Wolfram Alpha, Open-Meteo, Google Workspace APIs |
+| **Background** | In-process asyncio scheduler with `croniter`, Firebase push and email notifications |
+
+<details>
+<summary><b>📁 Project structure</b></summary>
+
+```
+AI_Assistant/
+├── apps/
+│   ├── api/                  FastAPI backend
+│   │   ├── app/
+│   │   │   ├── routers/      HTTP + WebSocket endpoints
+│   │   │   ├── services/ai/  planner, providers, tools, memory, context
+│   │   │   ├── services/     documents, retrieval, voice, scheduler, notifications
+│   │   │   ├── security/     SSRF guard, injection scanner, credential stripper
+│   │   │   └── db/models/    SQLAlchemy models
+│   │   ├── alembic/          database migrations
+│   │   └── tests/
+│   └── client/web/           Flutter app
+│       └── lib/
+│           ├── ui/widgets_engine/      the 20 interactive widgets
+│           ├── ui/presentation_engine/ galleries, cards, layouts
+│           └── ui/markdown/            markdown, code and LaTeX rendering
+├── docs/                     architecture, API, database notes
+├── docker-compose.yml        Postgres + pgvector
+└── DEV_LOG.md                build log, phase by phase
+```
+
+</details>
+
+## 🚀 Quick start
+
+**You need:** Python 3.12, Flutter 3, Docker, and a [Gemini API key](https://aistudio.google.com/apikey).
+
+**1. Start the database**
+
+```bash
+docker compose up -d
+```
+
+**2. Run the API**
+
 ```bash
 cd apps/api
-# Create and source environment
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
+python -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
+pip install -r requirements.txt "psycopg[binary]"
+playwright install chromium       # for the browser tool
 
-# Start DBs locally
-docker-compose up -d
-
-# Start the unified backend
+cp .env.example .env              # set SECRET_KEY and GEMINI_API_KEY
+alembic upgrade head
 uvicorn app.main:app --reload
 ```
-### Native Proactive Monitors
-If you wish to arm the background task loop (Cron capabilities):
-```bash
-# In a secondary terminal
-cd apps/api && source venv/bin/activate
-python -m app.services.scheduler.worker
-```
 
-### Dashboard GUI
+The API runs at `http://localhost:8000` (interactive docs at `/docs`). The scheduler starts with it.
+
+**3. Run the app**
+
 ```bash
 cd apps/client/web
 flutter pub get
-# Fire up the Glassmorphism realtime UI
 flutter run -d chrome
 ```
 
-## Advanced Operations
+> [!TIP]
+> Only `DATABASE_URL`, `SECRET_KEY` and `GEMINI_API_KEY` are required. Add `GROQ_API_KEY` for faster replies and voice, `TAVILY_API_KEY` for better web search, and the Google OAuth keys for Calendar and Gmail. Every option is documented in [`apps/api/.env.example`](apps/api/.env.example).
 
-### 1. Zero-Latency Voice Mode
-The application exposes a native Voice WebSockets pipe bridging Flutter to FastAPI over WebRTC-style async blobs. When invoking commands, the **Fast Brain** kicks in:
+**Run the tests**
 
-*User: "Check my email for flight updates."*  
-*Fast Brain injected output (~200ms): "Hmm, pulling those up..."*  
-*(Slow Brain parses Gmail integrations via the `ContextBuilder` taking 3 seconds in the background).*
+```bash
+cd apps/api
+pip install -r requirements-dev.txt
+pytest tests
+```
 
-### 2. Live Proactive Dashboard
-We explicitly implemented `gemini-2.5-flash-lite` provider binding using strict `intent="dashboard"` routing chains to ensure widgets like Weather, Tasks, and Metrics update live in parallel using fallback exponent retries.
+## 📖 More
 
-### 3. Integrated Agents and Skills
-Simply install or structure new integrations dynamically in `apps/api/app/services/ai/tools`.
-Current capabilities:
-- **Tavily Web Search** [Native API]
-- **Google Calendar/OAuth** [Native API]
-- **Proactive Planners & Dispatchers** [Database-backed]
-- **Interactive Markdown Collages** [Flutter Custom Syntax Renderer w/ Lightbox Gallery]
-- **Universal Memory Extractors** [RAG Ingestion for TXT/MD/JSON/PDF]
-
----
+- [`DEV_LOG.md`](DEV_LOG.md): how Aiden was built, across 58 phases
+- [`docs/`](docs/): architecture, API, database and security notes
 
 <div align="center">
-  <p><b>Built for the future of Sovereign Intelligence.</b></p>
+<br>
+<sub>Built by <a href="https://github.com/Ayush-1204">Ayush Verma</a></sub>
 </div>

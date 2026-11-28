@@ -666,3 +666,14 @@ The `AiMessageRenderer` (which renders `HeadingWidget`/`ParagraphWidget` text) a
   - 149 backend tests pass.
   - `flutter analyze lib/ui/widgets_engine` reports no issues.
   - Release gallery screenshots: flowchart loop/straight drops, equal pipeline cards, Sankey, 3D surface, molecule, live NVDA card (RSI, fundamentals, SMA lines, volume), match worm → Manhattan → death-overs focus.
+
+## Phase 59: README Redesign & Aiden Identity
+- **README**: rewritten from scratch.
+  - Covers features, request flow, widgets, voice mode, architecture, tech stack, project structure and quick start.
+  - Five custom SVG illustrations in `docs/assets/`: `banner`, `flow`, `widgets`, `voice`, `architecture`. Every label was checked against the code (routes, provider chains, model names).
+  - Quick start installs `psycopg[binary]`, because `alembic.ini` uses the psycopg driver and it is not in `requirements.txt`.
+  - Dropped the old license badge (the repo has no LICENSE file) and the placeholder banner.
+- **System prompt** (`context_builder.py`): the assistant is now named **Aiden**.
+  - It introduces itself as Aiden and answers to the name.
+  - It never calls itself Gemini, GPT or Llama, whichever provider serves the reply.
+- **Verified**: all five SVGs rendered with Playwright Chromium and checked visually.
