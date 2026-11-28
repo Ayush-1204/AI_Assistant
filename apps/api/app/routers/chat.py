@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -8,15 +9,29 @@ from pydantic import BaseModel
 from app.dependencies import (
     get_ai_service,
     get_current_user,
-    get_db,
 )
 from app.schemas.chat import ChatRequest, ChatResponse
+from app.security.injection_scanner import InjectionScanner
 from app.services.ai.ai_service import AIService
+
+logger = logging.getLogger(__name__)
+_injection_scanner = InjectionScanner()
 
 router = APIRouter(
     prefix="/chat",
     tags=["Chat"],
 )
+
+
+def _parse_location(req: Request) -> tuple[float | None, float | None]:
+    try:
+        lat = req.headers.get("X-User-Lat")
+        lon = req.headers.get("X-User-Lon")
+        if lat and lon:
+            return float(lat), float(lon)
+    except ValueError:
+        pass
+    return None, None
 
 
 @router.post(
@@ -28,18 +43,9 @@ async def chat(
     fastapi_req: Request,
     current_user=Depends(get_current_user),
     service: AIService = Depends(get_ai_service),
-    db = Depends(get_db),
 ):
-    lat = fastapi_req.headers.get('X-User-Lat')
-    lon = fastapi_req.headers.get('X-User-Lon')
-    lat = float(lat) if lat else None
-    lon = float(lon) if lon else None
-
-    if lat is not None and lon is not None:
-        current_user.last_known_lat = lat
-        current_user.last_known_lon = lon
-        db.add(current_user)
-        await db.commit()
+    # get_current_user already persisted X-User-Lat/Lon onto the user
+    lat, lon = _parse_location(fastapi_req)
 
     response, citations, metadata_obj = await service.chat(
         user_id=current_user.id,
@@ -68,26 +74,15 @@ async def stream_chat_route(
     fastapi_req: Request,
     current_user=Depends(get_current_user),
     service: AIService = Depends(get_ai_service),
-    db = Depends(get_db),
 ):
-    from fastapi import HTTPException
-
-    from app.security.injection_scanner import InjectionScanner
-    
-    scan_res = InjectionScanner().scan(request.message)
+    # The user's own prompt is trusted input: flag suspicious patterns but never block them
+    # (blocking rejected ordinary coding questions like "cd app && python main.py").
+    scan_res = _injection_scanner.scan(request.message)
     if not scan_res["is_clean"]:
-        raise HTTPException(status_code=400, detail=f"Prompt rejected: {scan_res['findings']}")
-        
-    lat = fastapi_req.headers.get('X-User-Lat')
-    lon = fastapi_req.headers.get('X-User-Lon')
-    lat = float(lat) if lat else None
-    lon = float(lon) if lon else None
+        logger.info(f"[Chat] Prompt matched injection patterns {scan_res['findings']} (not blocked)")
 
-    if lat is not None and lon is not None:
-        current_user.last_known_lat = lat
-        current_user.last_known_lon = lon
-        db.add(current_user)
-        await db.commit()
+    # get_current_user already persisted X-User-Lat/Lon onto the user
+    lat, lon = _parse_location(fastapi_req)
 
     return StreamingResponse(
         service.stream_chat(

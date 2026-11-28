@@ -17,14 +17,21 @@ _BLOCKED_CIDR = [
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("224.0.0.0/4"),
     ipaddress.ip_network("255.255.255.255/32"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
 ]
 
 def is_private_ip(ip_str: str) -> bool:
     try:
-        addr = ipaddress.ip_address(ip_str)
+        addr = ipaddress.ip_address(ip_str.split("%")[0])
     except ValueError:
         return False
-    return any(addr in net for net in _BLOCKED_CIDR)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr.version == net.version and addr in net for net in _BLOCKED_CIDR)
 
 def check_ssrf(url: str) -> str | None:
     from urllib.parse import urlparse

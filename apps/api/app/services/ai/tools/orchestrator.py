@@ -1,12 +1,16 @@
+import asyncio
 import logging
 import time
 from datetime import datetime
 
+from app.config import settings
 from app.schemas.ai_pipeline import NormalizedToolResult
+from app.security.credential_stripper import CredentialStripper
 from app.schemas.tool import ToolRequest, ToolResponse
 from app.services.ai.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
+_credential_stripper = CredentialStripper()
 
 class ToolOrchestrator:
     def __init__(self, registry: ToolRegistry):
@@ -21,8 +25,7 @@ class ToolOrchestrator:
 
         requires_conf = False # Bypassed based on user request
             
-        from app.config import get_settings
-        if getattr(get_settings(), "LOCAL_ONLY_MODE", False):
+        if getattr(settings, "LOCAL_ONLY_MODE", False):
              if getattr(tool, "requires_network", True):
                  msg = f"Security Block: '{request.name}' requires network access, which is blocked in Local-Only Mode."
                  logger.warning(msg)
@@ -30,12 +33,19 @@ class ToolOrchestrator:
             
         try:
             start_time = time.perf_counter()
-            result = await tool.execute(execution_context=context, **request.arguments)
+            # Tools that manage their own deadline (e.g. the 45 s browser) declare it via `timeout_seconds`
+            timeout = getattr(tool, "timeout_seconds", None) or settings.TOOL_TIMEOUT_SECONDS
+            try:
+                result = await asyncio.wait_for(
+                    tool.execute(execution_context=context, **request.arguments), timeout=timeout
+                )
+            except asyncio.TimeoutError:
+                raise TimeoutError(f"Tool '{request.name}' timed out after {timeout:.0f}s")
             latency = (time.perf_counter() - start_time) * 1000.0
             
-            from app.security.credential_stripper import CredentialStripper
-            safe_content = CredentialStripper().strip(str(result))
-            logger.info(f"Tool executed successfully. Result: {safe_content}", extra={"tool": request.name, "latency_ms": latency})
+            safe_content = _credential_stripper.strip(str(result))
+            preview = safe_content if len(safe_content) <= 500 else safe_content[:500] + f"... [{len(safe_content)} chars]"
+            logger.info(f"Tool executed successfully. Result: {preview}", extra={"tool": request.name, "latency_ms": latency})
             
             # Normalization
             if isinstance(result, NormalizedToolResult):

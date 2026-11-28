@@ -6,6 +6,7 @@ import typing
 from typing import Any, AsyncGenerator
 
 from app.schemas.ai_pipeline import CuratedContext
+from app.services.ai.context.widgets_prompt import PRESENTATION_PLANNER_PARAGRAPH_LINE, WIDGETS_PROMPT
 from app.services.ai.providers.base import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
@@ -221,9 +222,20 @@ class PresentationPlanner:
                 if len(memory_parts) > 1:
                     memory_context = "=== RELEVANT MEMORIES ===" + memory_parts[1].split("===")[0]
 
+        briefing_rule = ""
+        if structure == "news_briefing":
+            briefing_rule = (
+                "\nNEWS BRIEFING LAYOUT (MANDATORY): follow the section order given in the user query. For EACH section "
+                "(and each sub-heading such as Politics / Economy & Business / Technology / Sports): one Heading, one "
+                "short Paragraph (a single-sentence overview), then one NewsCard PER STORY (2–3 per section, each a "
+                "different retrieved article). Never cover stories only in Paragraphs or BulletLists, never put an "
+                "ImageGallery in a briefing (the cards carry the images), never repeat a story in two sections, and "
+                "never embed ```widget blocks (no stats/charts with numbers that are not in the articles).\n"
+            )
+
         prompt = f"""You are a UI Layout Designer. Decide the best visual layout for the user's query based on the Curated Context.
 DO NOT generate the actual text/content yet. Only generate the structural blueprint.
-
+{briefing_rule}
 {memory_context}
 
 User Query: {query}
@@ -318,6 +330,7 @@ You must use the Curated Context to populate the fields. DO NOT invent facts.
 Curated Context Summary & Facts:
 {json.dumps(context.model_dump(exclude={'raw_data'}), indent=2)}
 
+{WIDGETS_PROMPT}
 Raw Tool Data (Use this for precise arrays, charts, forecasts, etc):
 {json.dumps(context.raw_data, indent=2)}
 
@@ -326,8 +339,7 @@ Predefined UI Layout:
 
 Node Field Requirements:
 - Heading: 'id', 'type', 'text', 'level' (1, 2, or 3)
-- Paragraph: 'id', 'type', 'text'
-- BulletList: 'id', 'type', 'items' (array of strings)
+{PRESENTATION_PLANNER_PARAGRAPH_LINE}- BulletList: 'id', 'type', 'items' (array of strings)
 - NumberedList: 'id', 'type', 'items' (array of strings)
 - NewsCard: 'id', 'type', 'title', 'summary' (Write a clean, detailed 3-4 sentence paragraph summary based on the snippet. DO NOT copy raw navigation text, menus, or garbage text), 'source', 'url' (required - use the real article URL from raw data), 'imageUrl' (use og:image URL from raw data if available, else omit), 'imageUrls' (array of strings - pass the imageUrls list from raw data exactly if available), 'category' (e.g. "Technology", "Business" - infer from content), 'publishedAt' (if available from raw data)
 - IMPORTANT for NewsCard: Always populate 'url' and 'source' from the raw news_search article data. Use 'imageUrl' and 'imageUrls' from the article's data. Do NOT invent URLs.
@@ -433,6 +445,7 @@ You must use the Curated Context to populate the fields. DO NOT invent facts.
 Curated Context Summary & Facts:
 {json.dumps(context.model_dump(exclude={'raw_data'}), indent=2)}
 
+{WIDGETS_PROMPT}
 Raw Tool Data (Use this for precise arrays, charts, forecasts, etc):
 {json.dumps(context.raw_data, indent=2)}
 
@@ -441,8 +454,7 @@ Predefined UI Layout:
 
 Node Field Requirements (CRITICAL: You MUST output 'id' and 'type' FIRST, before any other fields like 'text', to allow proper streaming):
 - Heading: 'id', 'type', 'text', 'level' (1, 2, or 3)
-- Paragraph: 'id', 'type', 'text'
-- BulletList: 'id', 'type', 'items' (array of strings)
+{PRESENTATION_PLANNER_PARAGRAPH_LINE}- BulletList: 'id', 'type', 'items' (array of strings)
 - NumberedList: 'id', 'type', 'items' (array of strings)
 - NewsCard: 'id', 'type', 'title', 'summary' (Write a clean, detailed 3-4 sentence paragraph summary based on the snippet. DO NOT copy raw navigation text, menus, or garbage text), 'source', 'url' (required - use the real article URL from raw data), 'imageUrl' (use og:image URL from raw data if available, else omit), 'imageUrls' (array of strings - pass the imageUrls list from raw data exactly if available), 'category' (e.g. "Technology", "Business" - infer from content), 'publishedAt' (if available from raw data)
 - IMPORTANT for NewsCard: Always populate 'url' and 'source' from the raw news_search article data. Use 'imageUrl' and 'imageUrls' from the article's data. Do NOT invent URLs.

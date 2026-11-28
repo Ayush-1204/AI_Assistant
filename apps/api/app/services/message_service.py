@@ -6,6 +6,7 @@ from app.repositories import (
     MessageRepository,
 )
 from app.schemas.message import MessageCreate, MessageUpdate
+from app.services.widget_state import apply_checklist_state
 
 
 class MessageService:
@@ -72,6 +73,14 @@ class MessageService:
             conversation_id
         )
 
+    async def list_after(
+        self,
+        conversation_id: int,
+        after_id: int | None = None,
+    ) -> list[Message]:
+        """Messages newer than after_id, oldest first. Callers must have validated the conversation."""
+        return await self.message_repository.list_after(conversation_id, after_id)
+
     async def update(
         self,
         message_id: int,
@@ -104,6 +113,23 @@ class MessageService:
             to_delete = messages[from_index:]
             await self.message_repository.delete_many(to_delete)
     
+    async def update_widget_state(
+        self,
+        conversation_id: int,
+        message_index: int,
+        widget_id: str,
+        checked: list[str],
+    ) -> Message:
+        messages = await self.list_by_conversation(conversation_id)
+        if not 0 <= message_index < len(messages):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+        message = messages[message_index]
+        updated = apply_checklist_state(message.content, widget_id, checked)
+        if updated is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Checklist not found in that message")
+        message.content = updated
+        return await self.message_repository.update(message)
+
     async def get_history(
         self,
         conversation_id: int,

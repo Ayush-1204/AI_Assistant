@@ -1,6 +1,7 @@
 from app.services.ai.memory import MemoryService
 from app.services.ai.tools.base import BaseTool
 from app.services.retrieval.retrieval_service import RetrievalService
+from app.core.background import spawn
 
 
 class DocumentSearchTool(BaseTool):
@@ -61,7 +62,7 @@ class DocumentSearchTool(BaseTool):
             chunks_text.append(r.chunk.content)
             
         import asyncio
-        asyncio.create_task(
+        spawn(
             self.memory_service.process_document_chunks(user_id, "\n\n".join(chunks_text))
         )
             

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from jose import JWTError, jwt
+import jwt
 
 from app.config import get_settings
 
@@ -34,5 +34,5 @@ def decode_access_token(token: str) -> dict:
         )
         return payload
 
-    except JWTError:
+    except jwt.PyJWTError:
         return {}

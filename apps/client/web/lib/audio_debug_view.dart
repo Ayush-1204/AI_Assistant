@@ -47,9 +47,9 @@ class _AudioDebugViewState extends State<AudioDebugView> {
 
   Uint8List _addWavHeader(Uint8List rawVoiceData) {
     final header = ByteData(44);
-    final numChannels = 1;
-    final sampleRate = 48000;
-    final bitsPerSample = 16;
+    const numChannels = 1;
+    const sampleRate = 48000;
+    const bitsPerSample = 16;
     final byteRate = (sampleRate * numChannels * bitsPerSample) ~/ 8;
     final blockAlign = (numChannels * bitsPerSample) ~/ 8;
     final dataSize = rawVoiceData.length;
@@ -191,6 +191,7 @@ class _AudioDebugViewState extends State<AudioDebugView> {
                                border: Border.all(color: _isPlaying ? Colors.redAccent : Colors.blue, width: 2)
                              ),
                              child: IconButton(
+                               tooltip: _isPlaying ? 'Stop' : 'Play',
                                icon: Icon(_isPlaying ? Icons.stop : Icons.play_arrow, color: _isPlaying ? Colors.redAccent : Colors.blue),
                                onPressed: _togglePlay,
                                iconSize: 32,

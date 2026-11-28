@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,10 +12,10 @@ class ChatInputPill extends ConsumerStatefulWidget {
   final VoidCallback onSend;
 
   const ChatInputPill({
-    Key? key,
+    super.key,
     required this.controller,
     required this.onSend,
-  }) : super(key: key);
+  });
 
   @override
   ConsumerState<ChatInputPill> createState() => _ChatInputPillState();
@@ -48,19 +49,28 @@ class _ChatInputPillState extends ConsumerState<ChatInputPill> {
     final isListening = ref.watch(chatProvider).isListening;
     final isProcessing = ref.watch(chatProvider).isProcessing;
     
+    // Frosted glass: whatever scrolls behind the pill is blurred rather than hidden by a flat fill.
     return Container(
       constraints: const BoxConstraints(maxWidth: 800),
-      padding: const EdgeInsets.only(left: 12, right: 12, top: 8, bottom: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF131313),
         borderRadius: BorderRadius.circular(32),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
         boxShadow: [
           BoxShadow(
               color: Colors.black.withValues(alpha: 0.5),
               blurRadius: 24,
               offset: const Offset(0, 10))
         ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(32),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+      padding: const EdgeInsets.only(left: 12, right: 12, top: 8, bottom: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF131313).withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(32),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -86,6 +96,7 @@ class _ChatInputPillState extends ConsumerState<ChatInputPill> {
               Container(
                 margin: const EdgeInsets.only(bottom: 2), // Align visually with text field
                 child: IconButton(
+                  tooltip: 'Attach files',
                   constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                   padding: EdgeInsets.zero,
                   splashRadius: 20,
@@ -243,6 +254,9 @@ class _ChatInputPillState extends ConsumerState<ChatInputPill> {
           ),
         ],
       ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -255,7 +269,7 @@ class HoverableAttachmentPill extends StatefulWidget {
   final dynamic file;
   final VoidCallback onRemove;
 
-  const HoverableAttachmentPill({Key? key, required this.file, required this.onRemove}) : super(key: key);
+  const HoverableAttachmentPill({super.key, required this.file, required this.onRemove});
 
   @override
   _HoverableAttachmentPillState createState() => _HoverableAttachmentPillState();
@@ -356,7 +370,7 @@ class _HoverableAttachmentPillState extends State<HoverableAttachmentPill> {
             Positioned(
               right: 0,
               top: 0,
-              child: InkWell(
+              child: Tooltip(message: 'Remove attachment', child: InkWell(
                 onTap: widget.onRemove,
                 child: Container(
                   padding: const EdgeInsets.all(4),
@@ -369,7 +383,7 @@ class _HoverableAttachmentPillState extends State<HoverableAttachmentPill> {
                   ),
                   child: const Icon(Icons.close, size: 10, color: Colors.black87),
                 ),
-              ),
+              )),
             ),
         ],
       ),

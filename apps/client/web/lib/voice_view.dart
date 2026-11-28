@@ -347,6 +347,7 @@ class _VoiceModeViewState extends ConsumerState<VoiceModeView> {
                   curve: Curves.easeOut,
                   opacity: (state.isVoiceModeExpanded && state.isContinuousVoiceMode) ? 1.0 : 0.0,
                   child: IconButton(
+                    tooltip: 'Exit voice mode',
                     icon: const Icon(Icons.close, color: Colors.white70),
                     onPressed: () {
                       provider.setContinuousVoiceMode(false);

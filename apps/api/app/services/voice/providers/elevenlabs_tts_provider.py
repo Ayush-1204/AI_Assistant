@@ -8,6 +8,7 @@ import httpx
 
 from app.config import settings
 from .base_tts import BaseTTSProvider
+from app.core.background import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ class ElevenLabsTTSProvider(BaseTTSProvider):
     async def start_session(self) -> None:
         self.is_active = True
         logger.info(f"[ElevenLabsTTS] started session model {self.model} with voice {self.voice_id}.")
-        asyncio.create_task(self._synthesis_loop())
+        spawn(self._synthesis_loop())
 
     async def _synthesis_loop(self):
         async with httpx.AsyncClient(timeout=30.0) as client:

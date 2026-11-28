@@ -16,8 +16,8 @@ class AntigravityAgent:
     """
     def __init__(self):
         self.settings = get_settings()
-        # Assumes GEMINI_API_KEY is properly initialized organically via OS process injections.
-        self.client = genai.Client()
+        # The key comes from .env via settings; genai.Client() alone only reads OS env vars and crashed.
+        self.client = genai.Client(api_key=self.settings.GEMINI_API_KEY)
 
     async def stream_run(
         self, 

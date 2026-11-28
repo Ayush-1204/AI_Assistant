@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'dart:math';
 import 'dart:ui';
 import 'dart:convert';
-import 'package:http/http.dart' as http;
 import 'package:geolocator/geolocator.dart';
 import 'providers/chat_provider.dart';
 import 'providers/nav_provider.dart';
@@ -144,7 +142,13 @@ class _WorkspaceViewState extends ConsumerState<WorkspaceView> {
           future: _newsFuture,
           builder: (context, snapshot) {
             if (!snapshot.hasData || snapshot.data!.isEmpty) return const _SkeletonDashboardCard();
-            return _DashboardWidgetCard(data: snapshot.data!, index: 2);
+            return _DashboardWidgetCard(
+              data: snapshot.data!,
+              index: 2,
+              onRetry: () => setState(() {
+                _newsFuture = ref.read(apiClientProvider).fetchNewsWidget();
+              }),
+            );
           },
         ),
         ],
@@ -521,7 +525,8 @@ class _RainPainter extends CustomPainter {
 class _DashboardWidgetCard extends StatefulWidget {
   final Map<String, dynamic> data;
   final int index;
-  const _DashboardWidgetCard({required this.data, required this.index});
+  final VoidCallback? onRetry;
+  const _DashboardWidgetCard({required this.data, required this.index, this.onRetry});
   @override
   State<_DashboardWidgetCard> createState() => _DashboardWidgetCardState();
 }
@@ -786,7 +791,23 @@ class _DashboardWidgetCardState extends State<_DashboardWidgetCard>
   Widget _buildNewsInner() {
     final w = widget.data;
     final articles = w['articles'] as List<dynamic>? ?? [];
-    if (articles.isEmpty) return const SizedBox();
+    if (articles.isEmpty) {
+      final failed = (w['title'] ?? '').toString().startsWith('Error');
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(failed ? "Couldn't load headlines" : 'No headlines right now',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 13)),
+            if (widget.onRetry != null)
+              TextButton(
+                onPressed: widget.onRetry,
+                child: const Text('Retry', style: TextStyle(color: Colors.white70, fontSize: 13)),
+              ),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -934,6 +955,7 @@ class _DashboardWidgetCardState extends State<_DashboardWidgetCard>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
+                          tooltip: 'Previous',
                           visualDensity: VisualDensity.compact,
                           icon: Icon(Icons.chevron_left, color: Colors.white.withValues(alpha: 0.9)),
                           onPressed: () {
@@ -943,6 +965,7 @@ class _DashboardWidgetCardState extends State<_DashboardWidgetCard>
                           }
                         ),
                         IconButton(
+                          tooltip: 'Next',
                           visualDensity: VisualDensity.compact,
                           icon: Icon(Icons.chevron_right, color: Colors.white.withValues(alpha: 0.9)),
                           onPressed: () {

@@ -1,12 +1,25 @@
 import logging
+import re
 
 from app.config import settings
 from app.schemas.chat import Citation
+from app.services.ai.context.widgets_prompt import WIDGETS_PROMPT
+from app.services.geo import reverse_geocode
 from app.services.ai.memory.memory_service import MemoryService
 from app.services.message_service import MessageService
 from app.services.retrieval.retrieval_service import RetrievalService
 
 logger = logging.getLogger(__name__)
+
+_TOOL_RESPONSE_RE = re.compile(r"(Tool execution result for:.*?)?<tool_response>(.*?)</tool_response>", re.DOTALL)
+_INLINE_IMAGE_RE = re.compile(r"!\[.*?\]\(data:image\/[^;]+;base64,[^\)]+\)")
+
+# Messages that fall out of the history window are folded into a running summary in batches of
+# _SUMMARY_BATCH, so the LLM summarization runs once every few turns instead of on every turn.
+# conversation_id -> (id of the last message folded into the summary, summary text)
+_SUMMARY_CACHE: dict[int, tuple[int, str]] = {}
+_SUMMARY_BATCH = 10
+
 
 
 class ContextBuilder:
@@ -36,6 +49,44 @@ class ContextBuilder:
         self.memory_service = memory_service
         self.retrieval_service = retrieval_service
 
+    async def _load_unsummarized_history(self, conversation_id: int) -> list:
+        """Messages not yet covered by the cached summary, folding older ones into it when the
+        window grows past max_history_messages + _SUMMARY_BATCH."""
+        max_tail = settings.max_history_messages
+        cached = _SUMMARY_CACHE.get(conversation_id)
+        history = await self.message_service.list_after(conversation_id, cached[0] if cached else None)
+
+        if cached and not history:
+            # Conversation was truncated into the summarized range: rebuild from scratch.
+            _SUMMARY_CACHE.pop(conversation_id, None)
+            cached = None
+            history = await self.message_service.list_after(conversation_id, None)
+
+        threshold = max_tail + _SUMMARY_BATCH if cached else max_tail
+        if len(history) <= threshold:
+            return history
+
+        evicted, history = history[:-max_tail], history[-max_tail:]
+        try:
+            from app.dependencies import get_provider_router
+
+            previous = f"Existing summary:\n{cached[1]}\n\n" if cached and cached[1] else ""
+            turns = "\n".join(
+                f"{m.role}: {_INLINE_IMAGE_RE.sub('[Attached Image]', _TOOL_RESPONSE_RE.sub('', m.content))[:2000]}"
+                for m in evicted
+            )
+            compress_prompt = (
+                "Summarize the core topics, user preferences, and established facts from these conversation turns "
+                "into one dense paragraph, merging them with the existing summary if there is one. Omit pleasantries.\n\n"
+                f"{previous}New turns:\n{turns}"
+            )
+            summary = await get_provider_router().chat([{"role": "user", "content": compress_prompt}], intent="general")
+            if isinstance(summary, str) and summary.strip():
+                _SUMMARY_CACHE[conversation_id] = (evicted[-1].id, summary.strip())
+        except Exception as e:
+            logger.error(f"Progressive summarization failed: {e}")
+        return history
+
     async def build(
         self,
         *,
@@ -49,7 +100,7 @@ class ContextBuilder:
 
         context: list[dict] = []
         citations: list[Citation] = []
-        
+
         stats = {
             "conversation_messages_used": 0,
             "memories_used": 0,
@@ -61,7 +112,7 @@ class ContextBuilder:
             "omitted_document_chunks": 0,
             "omitted_tool_outputs": 0,
         }
-        
+
         system_blocks: list[str] = []
 
         def _estimate_tokens(text: str) -> int:
@@ -73,13 +124,19 @@ class ContextBuilder:
         # -----------------------------
         # 1. System Prompt
         # -----------------------------
-        
+
         loc_str = ""
         if location_lat is not None and location_lon is not None:
             loc_str = f" User's actual coordinates natively are ({location_lat}, {location_lon})."
-            
+            place = await reverse_geocode(location_lat, location_lon)
+            if place and place.display:
+                loc_str += (
+                    f" The user is in {place.display}. For news, events, prices or anything local, prefer"
+                    f" sources and results for {place.display} (local first, then national, then international)."
+                )
+
         name_str = f" The user's name is '{user_name}'." if user_name else ""
-        
+
         system_prompt = (
             "You are a warm, highly personal, and buddy-like AI assistant. Speak to the user as a close, highly capable friend. "
             "IMPORTANT RULES FOR YOUR BEHAVIOR:\n"
@@ -106,8 +163,9 @@ class ContextBuilder:
             "- Code Quality: Ensure all code examples use the latest, most modern library syntax (e.g., OpenAI v1.x) and strictly avoid deprecated patterns.\n"
             "- Output Rules: Never explain your formatting. Never mention Markdown. Never mention LaTeX. Simply produce the correctly formatted response.\n"
             "7. EXECUTION PLAN: You may receive an UPFRONT EXECUTION PLAN at the bottom of your context. If provided, you MUST obey its output structure and execute its listed tool tasks BEFORE generating your final response.\n"
+            + WIDGETS_PROMPT
         ) + loc_str + name_str
-        
+
         from datetime import datetime
         now = datetime.now()
         hour = now.hour
@@ -119,10 +177,10 @@ class ContextBuilder:
             greeting_context = "Evening"
         else:
             greeting_context = "Night"
-            
+
         time_str = f" The current local date and time is {now.isoformat(timespec='seconds')} (Time of day: {greeting_context})."
         system_prompt += time_str
-        
+
         current_tokens += _estimate_tokens(system_prompt)
         system_blocks.append(system_prompt)
 
@@ -138,14 +196,14 @@ class ContextBuilder:
                 if stats["memories_used"] >= settings.max_memory_items:
                     stats["omitted_memories"] += 1
                     continue
-                    
+
                 line = f"• {memory.key}: {memory.value}"
                 tokens = _estimate_tokens(line)
-                
+
                 if current_tokens + tokens > budget:
                     stats["omitted_memories"] += 1
                     continue
-                    
+
                 current_tokens += tokens
                 memory_items.append(line)
                 stats["memories_used"] += 1
@@ -165,76 +223,56 @@ class ContextBuilder:
         # 4. Tool Results & Conversation History
         # -----------------------------
 
-        history = await self.message_service.list_by_conversation(
-            conversation_id,
-        )
-        
+        history = await self._load_unsummarized_history(conversation_id)
+
         tool_results = []
         processed_history = []
-        import re
 
         for msg in history:
             msg_images = getattr(msg, "images", None)
-            
-            if "<tool_response>" in msg.content:
-                pattern = r"(Tool execution result for:.*?)?<tool_response>(.*?)</tool_response>"
-                matches = list(re.finditer(pattern, msg.content, re.DOTALL))
-                for match in matches:
+            content = msg.content
+
+            if "<tool_response>" in content:
+                for match in _TOOL_RESPONSE_RE.finditer(content):
                     res = match.group(2).strip()
                     if len(res) > settings.max_tool_output_length:
                         res = res[:settings.max_tool_output_length] + "...[TRUNCATED]"
-                        tool_results.append(res)
-                    else:
-                        tool_results.append(res)
-                    
-                clean_content = re.sub(pattern, "", msg.content, flags=re.DOTALL).strip()
-                # Scrub massive base64 markdown images added by frontend for UI rendering
-                clean_content = re.sub(r"!\[.*?\]\(data:image\/[^;]+;base64,[^\)]+\)", "[Attached Image]", clean_content)
-                
-                if clean_content:
-                     processed_history.append({"role": msg.role, "content": clean_content, "images": msg_images})
-            else:
-                # Scrub massive base64 markdown images added by frontend for UI rendering
-                clean_content = re.sub(r"!\[.*?\]\(data:image\/[^;]+;base64,[^\)]+\)", "[Attached Image]", msg.content)
-                processed_history.append({"role": msg.role, "content": clean_content, "images": msg_images})
-                
-        # --- Conversation Summarization Engine ---
-        # Instead of truncating past N messages, we compress the older half into a dense summary block
-        MAX_TAIL = settings.max_history_messages
-        if len(processed_history) > MAX_TAIL:
-            old_messages = processed_history[:-MAX_TAIL]
-            processed_history = processed_history[-MAX_TAIL:]
-            
-            try:
-                from app.dependencies import _router_instance
-                if _router_instance:
-                    clean_old = [{"role": m["role"], "content": m["content"]} for m in old_messages]
-                    compress_prompt = f"Summarize the core topics, user preferences, and established facts from these older conversation turns into a dense paragraph. Omit pleasantries:\\n\\n{clean_old}"
-                    summary = await _router_instance.chat([{"role": "user", "content": compress_prompt}], intent="general")
-                    if summary:
-                        summary_block = f"\\n\\n=== PAST CONVERSATION SUMMARY ===\\n{summary.strip()}\\n================================="
-                        current_tokens += _estimate_tokens(summary_block)
-                        system_blocks.append(summary_block)
-            except Exception as e:
-                logger.error(f"Progressive summarization failed: {e}")
+                    tool_results.append(res)
+                content = _TOOL_RESPONSE_RE.sub("", content).strip()
 
-        # Process Tools budget
+            # Scrub massive base64 markdown images added by frontend for UI rendering
+            content = _INLINE_IMAGE_RE.sub("[Attached Image]", content)
+            if content:
+                processed_history.append({"role": msg.role, "content": content, "images": msg_images})
+
+        # Only the turn being answered carries image bytes. Re-sending every past image made each
+        # later message slower and kept routing the whole conversation to vision models.
+        for h_msg in processed_history[:-1]:
+            h_msg.pop("images", None)
+
+        summary = _SUMMARY_CACHE.get(conversation_id)
+        if summary and summary[1]:
+            summary_block = f"\n\n=== PAST CONVERSATION SUMMARY ===\n{summary[1]}\n================================="
+            current_tokens += _estimate_tokens(summary_block)
+            system_blocks.append(summary_block)
+
+        # Process Tools budget, newest results first (they are the most relevant)
         tool_sections = []
-        if tool_results:
-            for res in tool_results:
-                if stats["tool_results_used"] >= settings.max_tool_results:
-                    stats["omitted_tool_outputs"] += 1
-                    continue
-                    
-                tokens = _estimate_tokens(res)
-                if current_tokens + tokens > budget:
-                    stats["omitted_tool_outputs"] += 1
-                    continue
-                    
-                current_tokens += tokens
-                tool_sections.append(res)
-                stats["tool_results_used"] += 1
-                
+        for res in reversed(tool_results):
+            if stats["tool_results_used"] >= settings.max_tool_results:
+                stats["omitted_tool_outputs"] += 1
+                continue
+
+            tokens = _estimate_tokens(res)
+            if current_tokens + tokens > budget:
+                stats["omitted_tool_outputs"] += 1
+                continue
+
+            current_tokens += tokens
+            tool_sections.append(res)
+            stats["tool_results_used"] += 1
+        tool_sections.reverse()
+
         if tool_sections:
             header = "\n\n=== TOOL RESULTS ===\n"
             current_tokens += _estimate_tokens(header)
@@ -255,20 +293,16 @@ class ContextBuilder:
         # History chronological reversing slices
         history_sections = []
         for msg_dict in reversed(processed_history):
-            if stats["conversation_messages_used"] >= settings.max_history_messages:
-                stats["omitted_conversation_messages"] += 1
-                continue
-                
             content = msg_dict.get("content")
             tokens = _estimate_tokens(str(content)) if content is not None else 0
             if current_tokens + tokens > budget:
                 stats["omitted_conversation_messages"] += 1
                 continue
-                
+
             current_tokens += tokens
             history_sections.append(msg_dict)
             stats["conversation_messages_used"] += 1
-            
+
         history_sections.reverse()
         for h_msg in history_sections:
             context.append(h_msg)
@@ -279,9 +313,9 @@ class ContextBuilder:
         # -----------------------------
         # Analytics & Return
         # -----------------------------
-        
+
         stats["approximate_context_size"] = current_tokens
-        
+
         logger.info(
             f"Context Statistics built: "
             f"usage=[mem:{stats['memories_used']}/{settings.max_memory_items}, "
@@ -292,7 +326,7 @@ class ContextBuilder:
             f"tools:{stats['omitted_tool_outputs']}, hist:{stats['omitted_conversation_messages']}], "
             f"tokens_used: {current_tokens}/{budget}"
         )
-        
+
         # Attach securely without crashing native unpack loops
         self.last_metadata = {**stats, "memories_list": memory_items}
 

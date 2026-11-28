@@ -8,6 +8,7 @@ import 'weather_widget.dart' show WeatherCardWidget;
 import 'fullscreen_gallery.dart';
 import 'registry.dart';
 import '../../providers/auth_provider.dart';
+import '../../api_client.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_highlighter/themes/atom-one-dark.dart';
@@ -89,11 +90,20 @@ class ParagraphWidget extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 0.0),
       child: AiMessageRenderer(
-        text: node.text,
+        text: _repairWidgetFences(node.text),
         wrapInSelectionArea: false,
       ),
     );
   }
+}
+
+/// A ```widget:<type> block squeezed onto one line (or into `inline code`) inside a Paragraph's JSON
+/// string renders as code; put it back on its own lines so it becomes the interactive widget.
+String _repairWidgetFences(String text) {
+  return text.replaceAllMapped(
+    RegExp(r'`{1,3}(widget:[a-z_]+)\s*(\{[\s\S]*?\})\s*`{1,3}'),
+    (m) => '\n\n```${m.group(1)}\n${m.group(2)}\n```\n\n',
+  );
 }
 
 class BulletListWidget extends StatelessWidget {
@@ -333,7 +343,7 @@ class CodeBlockWidget extends StatelessWidget {
 class _CopyButton extends StatefulWidget {
   final String text;
   
-  const _CopyButton({Key? key, required this.text}) : super(key: key);
+  const _CopyButton({super.key, required this.text});
 
   @override
   __CopyButtonState createState() => __CopyButtonState();
@@ -382,284 +392,394 @@ class __CopyButtonState extends State<_CopyButton> {
   }
 }
 
-class NewsCardWidget extends StatelessWidget {
+/// News story card: image mosaic (hero + up to two thumbnails) with a colour-coded category tag,
+/// source with favicon and relative time, headline, short summary and a "Read full story" link.
+/// Images that fail to load are retried through our own proxy and dropped if they still fail, so a
+/// card never shows an empty image area.
+class NewsCardWidget extends StatefulWidget {
   final NewsCardNode node;
   const NewsCardWidget({super.key, required this.node});
 
-  /// Wraps any image URL through wsrv.nl proxy to bypass Flutter-web CORS restrictions
-  String? _proxiedImage(String? url) {
-    if (url == null || url.isEmpty) return null;
+  @override
+  State<NewsCardWidget> createState() => _NewsCardWidgetState();
+}
 
-    // Clean Wikipedia/Wikimedia URLs to avoid wsrv.nl cache corruption or encoding bugs
-    String cleanUrl = url;
-    if (cleanUrl.contains('?utm_') || cleanUrl.contains('&utm_')) {
-      cleanUrl = cleanUrl.split('?').first;
-    }
+class _NewsCardWidgetState extends State<NewsCardWidget> {
+  bool _hovered = false;
+  final Set<String> _failed = {};
 
-    final encoded = Uri.encodeComponent(cleanUrl);
-    return 'https://wsrv.nl/?url=$encoded&w=800&h=400&fit=cover&output=jpg';
+  NewsCardNode get node => widget.node;
+
+  static String _domain(String s) {
+    final m = RegExp(r'(?:https?://)?(?:www\.)?([^/?#]+)').firstMatch(s.trim());
+    return (m?.group(1) ?? s).toLowerCase();
   }
 
-  String _formatDate(String? dateStr) {
+  /// Unique original image URLs (the same picture often comes back with different query strings).
+  List<String> get _imageUrls {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final u in [if (node.imageUrl != null) node.imageUrl!, ...node.imageUrls]) {
+      if (u.isEmpty || !u.startsWith('http')) continue;
+      final uri = Uri.tryParse(u);
+      final key = uri == null ? u : '${uri.host}${uri.path}'.toLowerCase();
+      if (seen.add(key)) out.add(u);
+    }
+    return out.where((u) => !_failed.contains(u)).take(3).toList();
+  }
+
+  /// Drop a trailing " - The Economic Times" / " | India Today" that just repeats the source.
+  String get _title {
+    var t = node.title.trim();
+    final stem = _domain(node.source.isNotEmpty ? node.source : (node.url ?? '')).split('.').first.replaceAll('-', '');
+    for (var i = 0; i < 2; i++) {
+      final m = RegExp(r'^(.*\S)\s+[-|–—]\s+([^-|–—]{2,48})$').firstMatch(t);
+      if (m == null) break;
+      final suffix = m.group(2)!.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+      if (stem.length > 3 && (suffix.contains(stem) || stem.contains(suffix))) {
+        t = m.group(1)!;
+      } else {
+        break;
+      }
+    }
+    return t;
+  }
+
+  static Color _categoryColor(String? category) {
+    final c = (category ?? '').toLowerCase();
+    if (c.contains('polit') || c.contains('election') || c.contains('govern')) return const Color(0xFFF87171);
+    if (c.contains('business') || c.contains('econom') || c.contains('market') || c.contains('financ')) return const Color(0xFFFBBF24);
+    if (c.contains('tech') || c.contains('ai') || c.contains('science')) return const Color(0xFF7B8CDE);
+    if (c.contains('sport') || c.contains('cricket') || c.contains('football')) return const Color(0xFF4ADE80);
+    if (c.contains('health') || c.contains('medic')) return const Color(0xFF38BDF8);
+    if (c.contains('world') || c.contains('international') || c.contains('global')) return const Color(0xFFA78BFA);
+    if (c.contains('local') || c.contains('city') || c.contains('crime')) return const Color(0xFFFB923C);
+    if (c.contains('entertain') || c.contains('film') || c.contains('culture')) return const Color(0xFFF472B6);
+    return Colors.white70;
+  }
+
+  String _relativeTime(String? dateStr) {
     if (dateStr == null || dateStr.isEmpty) return '';
-    try {
-      final dt = DateTime.parse(dateStr).toLocal();
-      // Using a simple format like "MMM d, yyyy h:mm a" without adding intl dependency logic
-      final months = [
-        'Jan',
-        'Feb',
-        'Mar',
-        'Apr',
-        'May',
-        'Jun',
-        'Jul',
-        'Aug',
-        'Sep',
-        'Oct',
-        'Nov',
-        'Dec'
-      ];
-      final month = months[dt.month - 1];
-      final hour = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
-      final amPm = dt.hour >= 12 ? 'PM' : 'AM';
-      final minute = dt.minute.toString().padLeft(2, '0');
-      return '$month ${dt.day}, ${dt.year} $hour:$minute $amPm';
-    } catch (e) {
-      return dateStr;
-    }
+    final dt = DateTime.tryParse(dateStr)?.toLocal();
+    if (dt == null) return '';
+    final diff = DateTime.now().difference(dt);
+    if (diff.inMinutes < 1) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    return DateFormat('MMM d').format(dt);
   }
 
-  List<String> get _images {
-    final List<String> urls = [];
-    if (node.imageUrl != null && node.imageUrl!.isNotEmpty) {
-      urls.add(node.imageUrl!);
-    }
-    for (final url in node.imageUrls) {
-      if (!urls.contains(url)) urls.add(url);
-    }
-    return urls.map((u) => _proxiedImage(u)).whereType<String>().toList();
-  }
-
-  void _openUrl(BuildContext context) async {
+  void _openUrl() async {
     final rawUrl = node.url;
     if (rawUrl == null || rawUrl.isEmpty) return;
     try {
-      final uri = Uri.parse(rawUrl);
-      // ignore: deprecated_member_use
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open article')),
-        );
+      await launchUrl(Uri.parse(rawUrl), mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open article')));
       }
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final hasUrl = node.url != null && node.url!.isNotEmpty;
-    final images = _images;
-    final mappedImages =
-        images.map((url) => {'url': url, 'alt': node.title}).toList();
+  void _markFailed(String url) {
+    if (!mounted || _failed.contains(url)) return;
+    setState(() => _failed.add(url));
+  }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10.0),
-      child: Material(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        elevation: 0,
-        child: InkWell(
-          onTap: hasUrl ? () => _openUrl(context) : null,
-          child: Container(
+  Widget _image(String url, List<String> all, {required BorderRadius radius}) {
+    return GestureDetector(
+      onTap: () => _openFullScreenGallery(
+        context,
+        [for (final u in all) {'url': u, 'alt': node.title}],
+        all.indexOf(url),
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: HoverZoomWrapper(child: _NewsImage(url: url, onFailed: () => _markFailed(url))),
+      ),
+    );
+  }
+
+  Widget _mosaic(List<String> images, Color accent) {
+    const gap = 4.0;
+    const r = Radius.circular(18);
+    final hero = Stack(
+      fit: StackFit.expand,
+      children: [
+        _image(images.first, images,
+            radius: BorderRadius.only(topLeft: r, topRight: images.length == 1 ? r : Radius.zero)),
+        // Soft fade so the category tag reads on any photo.
+        IgnorePointer(
+          child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: theme.dividerColor.withValues(alpha: 0.25),
+              borderRadius: BorderRadius.only(topLeft: r, topRight: images.length == 1 ? r : Radius.zero),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.center,
+                colors: [Colors.black.withValues(alpha: 0.45), Colors.transparent],
               ),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // --- Top image banner ---
-                if (images.length == 1)
-                  GestureDetector(
-                    onTap: () =>
-                        _openFullScreenGallery(context, mappedImages, 0),
-                    child: ClipRRect(
-                      borderRadius:
-                          const BorderRadius.vertical(top: Radius.circular(14)),
-                      child: HoverZoomWrapper(
-                        child: Image.network(
-                          images.first,
-                          height: 160,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                          loadingBuilder: (_, child, progress) {
-                            if (progress == null) return child;
-                            return Container(
-                              height: 160,
-                              color: theme.colorScheme.surfaceContainer,
-                              child: const Center(
-                                  child: CircularProgressIndicator(
-                                      strokeWidth: 2)),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  )
-                else if (images.length > 1)
-                  SizedBox(
-                    height: 180,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 14),
-                      itemCount: images.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(width: 12),
-                      itemBuilder: (context, index) {
-                        return GestureDetector(
-                          onTap: () => _openFullScreenGallery(
-                              context, mappedImages, index),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: HoverZoomWrapper(
-                              child: Image.network(
-                                images[index],
-                                height: 152,
-                                width: 240,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) =>
-                                    const SizedBox.shrink(),
-                                loadingBuilder: (_, child, progress) {
-                                  if (progress == null) return child;
-                                  return Container(
-                                    height: 152,
-                                    width: 240,
-                                    color: theme.colorScheme.surfaceContainer,
-                                    child: const Center(
-                                        child: CircularProgressIndicator(
-                                            strokeWidth: 2)),
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
+          ),
+        ),
+        if (node.category != null && node.category!.isNotEmpty)
+          Positioned(top: 12, left: 12, child: _CategoryTag(label: node.category!, color: accent, onImage: true)),
+      ],
+    );
+    return SizedBox(
+      height: 210,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(flex: 2, child: hero),
+          if (images.length == 2) ...[
+            const SizedBox(width: gap),
+            Expanded(child: _image(images[1], images, radius: const BorderRadius.only(topRight: r))),
+          ],
+          if (images.length >= 3) ...[
+            const SizedBox(width: gap),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _image(images[1], images, radius: const BorderRadius.only(topRight: r))),
+                  const SizedBox(height: gap),
+                  Expanded(child: _image(images[2], images, radius: BorderRadius.zero)),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
-                // --- Card body ---
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Category chip
-                      if (node.category != null &&
-                          node.category!.isNotEmpty) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary
-                                .withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            node.category!.toUpperCase(),
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              color: theme.colorScheme.primary,
-                              letterSpacing: 0.8,
-                            ),
+  @override
+  Widget build(BuildContext context) {
+    final hasUrl = node.url != null && node.url!.isNotEmpty;
+    final images = _imageUrls;
+    final accent = _categoryColor(node.category);
+    final domain = _domain(node.source.isNotEmpty ? node.source : (node.url ?? ''));
+    final when = _relativeTime(node.publishedAt);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: hasUrl ? SystemMouseCursors.click : MouseCursor.defer,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          curve: Curves.easeOutCubic,
+          transform: Matrix4.translationValues(0, _hovered ? -2 : 0, 0),
+          decoration: BoxDecoration(
+            color: const Color(0xFF161618),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: Colors.white.withValues(alpha: _hovered ? 0.16 : 0.07)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: _hovered ? 0.45 : 0.25),
+                blurRadius: _hovered ? 28 : 14,
+                offset: Offset(0, _hovered ? 10 : 4),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(18),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: hasUrl ? _openUrl : null,
+              child: _withAccentEdge(
+                images.isEmpty ? accent : null,
+                Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (images.isNotEmpty) _mosaic(images, accent),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Source · time (+ tag here when there is no picture to put it on)
+                              Row(
+                                children: [
+                                  if (domain.isNotEmpty) ...[
+                                    _Favicon(domain: domain),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      domain.isNotEmpty ? domain : node.source,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 12.5, fontWeight: FontWeight.w600, color: Colors.white.withValues(alpha: 0.75)),
+                                    ),
+                                  ),
+                                  if (when.isNotEmpty)
+                                    Text('  ·  $when',
+                                        style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.4))),
+                                  const Spacer(),
+                                  if (images.isEmpty && node.category != null && node.category!.isNotEmpty)
+                                    _CategoryTag(label: node.category!, color: accent),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                _title,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 17, fontWeight: FontWeight.w700, height: 1.35, color: Colors.white, letterSpacing: -0.2),
+                              ),
+                              if (node.summary.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  node.summary,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 14, height: 1.55, color: Colors.white.withValues(alpha: 0.6)),
+                                ),
+                              ],
+                              if (hasUrl) ...[
+                                const SizedBox(height: 14),
+                                Row(
+                                  children: [
+                                    Text('Read full story',
+                                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: accent)),
+                                    const SizedBox(width: 6),
+                                    AnimatedSlide(
+                                      duration: const Duration(milliseconds: 150),
+                                      offset: Offset(_hovered ? 0.35 : 0, 0),
+                                      child: Icon(Icons.arrow_forward_rounded, size: 16, color: accent),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 10),
                       ],
-
-                      // Title
-                      Text(
-                        node.title,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          height: 1.4,
-                          fontSize: 16,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-
-                      // Summary
-                      Text(
-                        node.summary,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurface
-                              .withValues(alpha: 0.65),
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      // Divider
-                      Divider(
-                          height: 1,
-                          color: theme.dividerColor.withValues(alpha: 0.2)),
-                      const SizedBox(height: 10),
-
-                      // Footer: source + date + open icon
-                      Row(
-                        children: [
-                          Icon(Icons.article_outlined,
-                              size: 14, color: theme.colorScheme.primary),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              node.source,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: theme.colorScheme.primary,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (node.publishedAt != null &&
-                              node.publishedAt!.isNotEmpty) ...[
-                            Text(
-                              _formatDate(node.publishedAt),
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: theme.colorScheme.onSurface
-                                    .withValues(alpha: 0.4),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                          if (hasUrl)
-                            Icon(Icons.open_in_new_rounded,
-                                size: 14,
-                                color: theme.colorScheme.primary
-                                    .withValues(alpha: 0.7)),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                    ),
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  /// Text-only stories get a coloured edge instead of an empty picture area.
+  Widget _withAccentEdge(Color? accent, Widget content) {
+    if (accent == null) return content;
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(width: 4, color: accent.withValues(alpha: 0.85)),
+          Expanded(child: content),
+        ],
+      ),
+    );
+  }
 }
+
+class _CategoryTag extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool onImage;
+  const _CategoryTag({required this.label, required this.color, this.onImage = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: onImage ? Colors.black.withValues(alpha: 0.55) : color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withValues(alpha: onImage ? 0.9 : 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+          const SizedBox(width: 6),
+          Text(label.toUpperCase(),
+              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: onImage ? Colors.white : color)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Publisher icon (Google's favicon service, loaded through our image proxy for CORS).
+class _Favicon extends StatelessWidget {
+  final String domain;
+  const _Favicon({required this.domain});
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = 'https://www.google.com/s2/favicons?domain=$domain&sz=64';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(4),
+      child: Image.network(
+        '${ApiClient.baseUrl}/media/proxy?url=${Uri.encodeComponent(icon)}',
+        width: 16,
+        height: 16,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => Icon(Icons.public, size: 16, color: Colors.white.withValues(alpha: 0.4)),
+      ),
+    );
+  }
+}
+
+/// One news photo: wsrv.nl first (resized), then our own /media/proxy, then reports failure.
+class _NewsImage extends StatefulWidget {
+  final String url;
+  final VoidCallback onFailed;
+  const _NewsImage({required this.url, required this.onFailed});
+
+  @override
+  State<_NewsImage> createState() => _NewsImageState();
+}
+
+class _NewsImageState extends State<_NewsImage> {
+  int _attempt = 0;
+
+  String get _src {
+    final clean = (widget.url.contains('?utm_') || widget.url.contains('&utm_')) ? widget.url.split('?').first : widget.url;
+    final enc = Uri.encodeComponent(clean);
+    return _attempt == 0
+        ? 'https://wsrv.nl/?url=$enc&w=900&h=500&fit=cover&output=jpg'
+        : '${ApiClient.baseUrl}/media/proxy?url=$enc';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Image.network(
+      _src,
+      key: ValueKey(_src),
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+      loadingBuilder: (_, child, progress) =>
+          progress == null ? child : Container(color: Colors.white.withValues(alpha: 0.04)),
+      errorBuilder: (_, __, ___) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_attempt == 0) {
+            setState(() => _attempt = 1);
+          } else {
+            widget.onFailed();
+          }
+        });
+        return Container(color: Colors.white.withValues(alpha: 0.04));
+      },
+    );
+  }
+}
+
 
 class TimelineWidget extends StatelessWidget {
   final TimelineNode node;
@@ -1165,7 +1285,7 @@ class GridWidget extends StatelessWidget {
           // Responsive layout: fallback to 1 column if too narrow
           final isNarrow = constraints.maxWidth < 600;
           final columns = isNarrow ? 1 : node.columns;
-          final spacing = 12.0;
+          const spacing = 12.0;
 
           return Wrap(
             spacing: spacing,
@@ -1249,12 +1369,12 @@ class EventCardWidget extends ConsumerWidget {
       margin: const EdgeInsets.symmetric(vertical: 8),
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E).withOpacity(0.9),
+        color: const Color(0xFF1E1E1E).withValues(alpha: 0.9),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.1)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.4),
+            color: Colors.black.withValues(alpha: 0.4),
             blurRadius: 10,
             offset: const Offset(0, 4),
           )
@@ -1269,7 +1389,7 @@ class EventCardWidget extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.indigoAccent.withOpacity(0.1),
+                  color: Colors.indigoAccent.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(Icons.event,
@@ -1385,7 +1505,7 @@ class GeneratedImageCardWidget extends StatelessWidget {
 
     // Convert relative backend URL to full absolute URL
     // e.g., /api/v1/media/generated/... -> http://localhost:8000/...
-    final String baseUrl = const String.fromEnvironment('API_URL', defaultValue: 'http://localhost:8000');
+    const String baseUrl = String.fromEnvironment('API_URL', defaultValue: 'http://localhost:8000');
     final String fullUrl = node.url.startsWith('/') ? '$baseUrl${node.url}' : node.url;
 
     return Align(
@@ -1397,7 +1517,7 @@ class GeneratedImageCardWidget extends StatelessWidget {
           decoration: BoxDecoration(
             color: const Color(0xFF141414), // Matches bento aesthetic
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withOpacity(0.05)),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(
@@ -1575,7 +1695,7 @@ class _EditEventDialogState extends ConsumerState<_EditEventDialog> {
       backgroundColor: const Color(0xFF1E1E1E),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: Colors.white.withOpacity(0.1)),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
       ),
       title: const Text('Edit Event', style: TextStyle(color: Colors.white)),
       content: SingleChildScrollView(

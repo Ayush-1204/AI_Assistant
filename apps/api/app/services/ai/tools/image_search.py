@@ -1,4 +1,5 @@
 import logging
+import re
 import urllib.parse
 from typing import Any
 import httpx
@@ -60,7 +61,7 @@ class ImageSearchTool(BaseTool):
         count = max(1, min(6, count))
 
         try:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
             
             # Run the synchronous DDGS call in a background thread to not block the event loop
             valid_images = await asyncio.to_thread(self._fetch_ddg_images, query, count)
@@ -88,7 +89,7 @@ class ImageSearchTool(BaseTool):
             return NormalizedToolResult(
                 tool_name=self.name,
                 source=self.name,
-                rawData=f"Successfully retrieved {len(valid_images)} images for '{query}'.\\nUse Markdown to render these exactly as provided:\\n{markdown_str}",
+                rawData=f"Successfully retrieved {len(valid_images)} images for '{query}'.\nUse Markdown to render these exactly as provided:\n{markdown_str}",
                 normalizedData={"content": markdown_str},
                 images=image_refs
             )
@@ -97,25 +98,41 @@ class ImageSearchTool(BaseTool):
             logger.error(f"Error executing ImageSearchTool: {str(e)}", exc_info=True)
             return f"Error executing image search: {str(e)}"
             
-    def _fetch_ddg_images(self, query: str, count: int) -> list[str]:
+    _STOPWORDS = {
+        "with", "from", "into", "onto", "over", "under", "your", "this", "that", "some", "fresh", "large", "small",
+        "optional", "pinch", "hands", "hand", "being", "while", "show", "showing", "photo", "image", "step",
+    }
+
+    def _fetch_ddg_images(self, query: str, count: int, require_match: bool = False) -> list[str]:
+        """require_match: only keep results whose title / page / image URL mentions a word of the
+        query (drops unrelated hits such as a celebrity poster for "pizza stone")."""
         try:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
+            keywords = [
+                w for w in re.findall(r"[a-z]+", query.lower())
+                if len(w) > 3 and w not in self._STOPWORDS
+            ]
             with DDGS() as ddgs:
                 results = ddgs.images(
                     query,
-                    max_results=count * 3,  # Fetch a few extra just in case
+                    max_results=count * (6 if require_match else 3),  # fetch extra; some get filtered
                 )
-                
+
                 # Filter out svg images and forbidden domains (social media/videos)
                 valid_urls = []
                 forbidden = ["instagram.com", "facebook.com", "fb.com", "reel", "video", "tiktok.com"]
                 for res in results:
                     url = res.get("image", "")
-                    if url and not url.lower().endswith(".svg") and not any(f in url.lower() for f in forbidden):
-                        valid_urls.append(url)
-                        if len(valid_urls) == count:
-                            break
-                            
+                    if not url or url.lower().endswith(".svg") or any(f in url.lower() for f in forbidden):
+                        continue
+                    if require_match and keywords:
+                        haystack = " ".join(str(res.get(k, "")) for k in ("title", "url", "image")).lower()
+                        if not any(k in haystack for k in keywords):
+                            continue
+                    valid_urls.append(url)
+                    if len(valid_urls) == count:
+                        break
+
                 return valid_urls
         except Exception as e:
             logger.error(f"DDGS error: {e}")

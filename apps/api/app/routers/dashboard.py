@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies import get_current_user, get_db, get_provider_router, decode_access_token
 from fastapi import Query
 from app.config import settings
+from app.core.background import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ calendar_ws_manager = ConnectionManager()
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 @router.get("/budgets")
-async def get_budgets():
+async def get_budgets(user = Depends(get_current_user)):
     provider_router = get_provider_router()
     budgets_info = []
     
@@ -108,7 +109,8 @@ async def fetch_weather(lat: str = "28.6139", lon: str = "77.2090") -> dict[str,
         }
     except Exception as e:
         logger.warning(f"Failed to fetch weather via tool: {e}")
-        return {"title": "31.8°C", "subtitle": "Partly Cloudy", "condition": "Partly Cloudy", "location": "Unknown", "is_day": 1, "forecast": []}
+        # Never show made-up numbers: report that weather is unavailable
+        return {"title": "--", "subtitle": "Weather unavailable", "condition": "--", "location": "Unknown", "is_day": 1, "forecast": []}
 
 @router.get("/calendar/events")
 async def get_calendar_events(
@@ -189,7 +191,7 @@ async def delete_calendar_event(
             async def _delayed_broadcast():
                 await asyncio.sleep(1.0)
                 await calendar_ws_manager.send_personal_message({"type": "CALENDAR_SYNC_UPDATE"}, user.id)
-            asyncio.create_task(_delayed_broadcast())
+            spawn(_delayed_broadcast())
         except Exception:
             pass
             
@@ -233,7 +235,7 @@ async def update_calendar_event(
             async def _delayed_broadcast():
                 await asyncio.sleep(1.0)
                 await calendar_ws_manager.send_personal_message({"type": "CALENDAR_SYNC_UPDATE"}, user.id)
-            asyncio.create_task(_delayed_broadcast())
+            spawn(_delayed_broadcast())
         except Exception:
             pass
             

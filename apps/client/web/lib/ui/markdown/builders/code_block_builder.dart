@@ -4,6 +4,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:flutter_highlighter/themes/atom-one-dark.dart';
 import 'selectable_highlight_view.dart';
+import '../../widgets_engine/widget_registry.dart';
 
 class CodeBlockBuilder extends MarkdownElementBuilder {
   final BuildContext context;
@@ -28,7 +29,7 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
       }
     }
 
-    return Container(
+    final codeBlock = Container(
       margin: const EdgeInsets.only(top: 16, bottom: 24),
       decoration: BoxDecoration(
         color: const Color(0xFF0D0D0D), // Sleek ChatGPT dark background
@@ -85,9 +86,9 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
               padding: const EdgeInsets.all(16),
               language: language,
               theme: Map<String, TextStyle>.from(atomOneDarkTheme)
-                ..['root'] = TextStyle(
+                ..['root'] = const TextStyle(
                   backgroundColor: Colors.transparent, // Fix the boxed-in background
-                  color: const Color(0xffabb2bf),
+                  color: Color(0xffabb2bf),
                 ),
               textStyle: const TextStyle(
                 fontFamily: 'monospace',
@@ -99,13 +100,23 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
         ],
       ),
     );
+
+    // ```widget:<type> blocks render as interactive widgets; the plain code block is the fallback.
+    if (language.startsWith('widget:')) {
+      return InteractiveWidgetBlock(
+        type: language.substring('widget:'.length),
+        source: textContent,
+        fallback: codeBlock,
+      );
+    }
+    return codeBlock;
   }
 }
 
 class _CopyButton extends StatefulWidget {
   final String text;
   
-  const _CopyButton({Key? key, required this.text}) : super(key: key);
+  const _CopyButton({super.key, required this.text});
 
   @override
   __CopyButtonState createState() => __CopyButtonState();

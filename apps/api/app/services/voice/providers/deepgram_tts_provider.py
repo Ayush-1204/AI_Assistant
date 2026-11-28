@@ -8,6 +8,7 @@ import httpx
 
 from app.config import settings
 from .base_tts import BaseTTSProvider
+from app.core.background import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ class DeepgramTTSProvider(BaseTTSProvider):
     async def start_session(self) -> None:
         self.is_active = True
         logger.info(f"[DeepgramTTS] started TTS session with model {self.model}.")
-        asyncio.create_task(self._synthesis_loop())
+        spawn(self._synthesis_loop())
 
     async def _synthesis_loop(self):
         # We use a single persistent client

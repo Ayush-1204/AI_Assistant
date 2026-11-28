@@ -22,7 +22,7 @@ class CalloutSyntax extends md.BlockSyntax {
     parser.advance();
 
     // Consume subsequent lines that are not empty and not matching other block syntaxes
-    while (!parser.isDone && !parser.current.content.trim().isEmpty) {
+    while (!parser.isDone && parser.current.content.trim().isNotEmpty) {
       lines.add(parser.current.content);
       parser.advance();
     }

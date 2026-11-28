@@ -2,15 +2,45 @@ import json
 from collections.abc import AsyncGenerator
 from typing import Any
 
+import base64
+import logging
+import re
+
+import google.genai.types as gt
 from google import genai
+from google.genai import errors as genai_errors
 
 from app.config import get_settings
 from app.services.ai.prompts import PromptBuilder
 from app.services.ai.providers.base import BaseLLMProvider
-from app.services.ai.providers.exceptions import ProviderTransientError
+from app.services.ai.providers.exceptions import (
+    ProviderAuthenticationError,
+    ProviderError,
+    ProviderRateLimitError,
+    ProviderTransientError,
+)
 from app.services.ai.providers.metadata import ProviderMetadata
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
+
+_RETRY_DELAY_RE = re.compile(r"retryDelay['\"]?\s*:\s*['\"](\d+(?:\.\d+)?)s")
+_DATA_URL_RE = re.compile(r"^data:(image/[\w.+-]+);base64,", re.IGNORECASE)
+
+
+def _classify_error(e: Exception, what: str) -> ProviderError:
+    """Only rate limits, timeouts and server errors are worth retrying; 4xx (bad request,
+    unknown model, auth) fail over to the next provider immediately."""
+    code = e.code if isinstance(e, genai_errors.APIError) else None
+    if code == 429:
+        # Quota / rate limit: use Google's own retryDelay hint for the cooldown
+        delay = _RETRY_DELAY_RE.search(str(e))
+        return ProviderRateLimitError(f"{what}: rate limited", retry_after=float(delay.group(1)) if delay else 60.0)
+    if code is None or code == 408 or code >= 500:
+        return ProviderTransientError(f"{what}: {e}")
+    if code in (401, 403):
+        return ProviderAuthenticationError(f"{what}: {e}")
+    return ProviderError(f"{what}: {e}")
 
 
 class GeminiProvider(BaseLLMProvider):
@@ -41,25 +71,23 @@ class GeminiProvider(BaseLLMProvider):
         )
 
     async def check_health(self) -> bool:
-        try:
-            self.client.models.generate_content(
-                model=self.model,
-                contents="ping",
-            )
-            return True
-        except Exception:
-            return False
+        # Health is tracked passively by ProviderRouter from real request failures. The old
+        # implementation made a *synchronous*, billable "ping" call that blocked the event loop.
+        return True
 
-    def _build_contents(self, messages: list[dict]) -> list[Any]:
-        import base64
-        import json
-        import google.genai.types as gt
-        
+    def _build_contents(self, messages: list[dict]) -> tuple[list[Any], str | None]:
+        """Convert chat messages to Gemini contents. System messages are returned separately so
+        they can be sent as a real system_instruction instead of a fake user turn."""
+        system_parts: list[str] = []
         raw_contents = []
         for msg in messages:
+            if msg.get("role") == "system":
+                if msg.get("content"):
+                    system_parts.append(str(msg["content"]))
+                continue
             role = "model" if msg.get("role") == "assistant" else "user"
             parts = []
-            
+
             # 1. Text Content
             if msg.get("content"):
                 # Tool responses have role="tool". In Gemini, they are part of the user's turn
@@ -73,18 +101,16 @@ class GeminiProvider(BaseLLMProvider):
                     parts.append(gt.Part.from_function_response(name=name, response=resp_dict))
                 else:
                     parts.append(gt.Part.from_text(text=msg["content"]))
-                    
+
             # 2. Image Content
             if msg.get("images"):
                 for b64 in msg["images"]:
                     try:
-                        clean_b64 = b64
-                        if "," in b64:
-                            clean_b64 = b64.split(",", 1)[1]
-                        parts.append(gt.Part.from_bytes(data=base64.b64decode(clean_b64), mime_type="image/jpeg"))
+                        mime_match = _DATA_URL_RE.match(b64)
+                        mime_type = mime_match.group(1).lower() if mime_match else "image/jpeg"
+                        clean_b64 = b64.split(",", 1)[1] if "," in b64 else b64
+                        parts.append(gt.Part.from_bytes(data=base64.b64decode(clean_b64), mime_type=mime_type))
                     except Exception as e:
-                        import logging
-                        logger = logging.getLogger(__name__)
                         logger.error(f"Failed to decode image bytes: {e}")
             # 3. Tool Calls (Assistant requesting a tool)
             if msg.get("tool_calls"):
@@ -98,10 +124,10 @@ class GeminiProvider(BaseLLMProvider):
                         args = {}
                     if name:
                         parts.append(gt.Part.from_function_call(name=name, args=args))
-                        
+
             if parts:
                 raw_contents.append(gt.Content(role=role, parts=parts))
-                
+
         # Group consecutive same-role messages
         contents: list[gt.Content] = []
         for c in raw_contents:
@@ -112,15 +138,13 @@ class GeminiProvider(BaseLLMProvider):
                     contents[-1].parts.extend(c.parts)
             else:
                 contents.append(c)
-                
-        return contents
+
+        return contents, ("\n\n".join(system_parts) or None)
 
     def _convert_tools(self, tools: list[dict] | None) -> list[Any] | None:
         if not tools:
             return None
-            
-        import google.genai.types as gt
-        
+
         func_decls = []
         for t in tools:
             if t.get("type") == "function" and "function" in t:
@@ -134,12 +158,24 @@ class GeminiProvider(BaseLLMProvider):
                         description=desc,
                         parameters=params
                     ))
-                    
+
         gemini_tools = []
         if func_decls:
             gemini_tools.append(gt.Tool(function_declarations=func_decls))
-            
+
         return gemini_tools if gemini_tools else None
+
+    def _build_config(self, tools: list[dict] | None, system_instruction: str | None) -> gt.GenerateContentConfig | None:
+        gemini_tools = self._convert_tools(tools) or []
+        if "lite" not in self.model.lower():
+            # Native search grounding (not available on lite models)
+            gemini_tools.append(gt.Tool(google_search=gt.GoogleSearch()))
+        if not gemini_tools and not system_instruction:
+            return None
+        return gt.GenerateContentConfig(
+            tools=gemini_tools or None,
+            system_instruction=system_instruction,
+        )
 
     async def chat(
         self,
@@ -148,41 +184,21 @@ class GeminiProvider(BaseLLMProvider):
         intent: str = "general",
     ):
 
-        contents = self._build_contents(messages)
-        
-        gemini_tools = self._convert_tools(tools) or []
-            
-        if "lite" not in self.model.lower():
-            import google.genai.types as gt
-            try:
-                # Add native search grounding properly formatted using the SDK schema
-                gemini_tools.append(gt.Tool(google_search=gt.GoogleSearch()))
-            except Exception:
-                pass
-
-        config = None
-        if gemini_tools:
-            import google.genai.types as gt
-            config = gt.GenerateContentConfig(tools=gemini_tools)
+        contents, system_instruction = self._build_contents(messages)
+        config = self._build_config(tools, system_instruction)
 
         try:
-            if config:
-                response = await self.client.aio.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                    config=config,
-                )
-            else:
-                response = await self.client.aio.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                )
+            response = await self.client.aio.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=config,
+            )
             # Return the raw object if it contains function calls, otherwise return text
             if response.function_calls:
                 return response
             return response.text or ""
         except Exception as e:
-            raise ProviderTransientError(f"Gemini API failure: {str(e)}")
+            raise _classify_error(e, f"Gemini API failure ({self.model})")
 
     async def generate_title(
         self,
@@ -206,35 +222,16 @@ class GeminiProvider(BaseLLMProvider):
         tools: list[dict] | None = None,
         intent: str = "general",
     ) -> AsyncGenerator[Any, None]:
-        contents = self._build_contents(messages)
+        contents, system_instruction = self._build_contents(messages)
+        config = self._build_config(tools, system_instruction)
 
-        gemini_tools = self._convert_tools(tools) or []
-        
-        if "lite" not in self.model.lower():
-            import google.genai.types as gt
-            try:
-                gemini_tools.append(gt.Tool(google_search=gt.GoogleSearch()))
-            except Exception:
-                pass
-
-        config = None
-        if gemini_tools:
-            import google.genai.types as gt
-            config = gt.GenerateContentConfig(tools=gemini_tools)
-            
         # Utilize Google SDK's native async client
         try:
-            if config:
-                response = await self.client.aio.models.generate_content_stream(
-                    model=self.model,
-                    contents=contents,
-                    config=config,
-                )
-            else:
-                response = await self.client.aio.models.generate_content_stream(
-                    model=self.model,
-                    contents=contents,
-                )
+            response = await self.client.aio.models.generate_content_stream(
+                model=self.model,
+                contents=contents,
+                config=config,
+            )
 
             async for chunk in response:
                 if chunk.function_calls:
@@ -242,4 +239,4 @@ class GeminiProvider(BaseLLMProvider):
                 elif chunk.text:
                     yield chunk.text
         except Exception as e:
-            raise ProviderTransientError(f"Gemini stream failure: {str(e)}")
+            raise _classify_error(e, f"Gemini stream failure ({self.model})")

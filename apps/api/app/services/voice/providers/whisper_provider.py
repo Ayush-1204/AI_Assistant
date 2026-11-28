@@ -9,6 +9,7 @@ from groq import AsyncGroq
 from app.config import settings
 
 from .base_stt import BaseSTTProvider
+from app.core.background import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class WhisperProvider(BaseSTTProvider):
     async def start_session(self) -> None:
         self.is_active = True
         logger.info("[WhisperProvider] started STT session mapped to Groq.")
-        asyncio.create_task(self._process_loop())
+        spawn(self._process_loop())
 
     async def _process_loop(self):
         while self.is_active:

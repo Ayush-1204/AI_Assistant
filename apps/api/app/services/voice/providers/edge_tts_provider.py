@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 import edge_tts
 
 from .base_tts import BaseTTSProvider
+from app.core.background import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ class EdgeTTSProvider(BaseTTSProvider):
     async def start_session(self) -> None:
         self.is_active = True
         logger.info(f"[EdgeTTS] started TTS session with voice {self.voice}.")
-        asyncio.create_task(self._synthesis_loop())
+        spawn(self._synthesis_loop())
 
     async def _synthesis_loop(self):
         while self.is_active:

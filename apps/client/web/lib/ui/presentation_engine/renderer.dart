@@ -62,14 +62,23 @@ class StreamingParser {
   static List<PresentationNode> parseStream(String payload) {
     List<PresentationNode> parsedNodes = [];
     final lines = payload.split('\n');
-    
+    // JSON inside ``` fences (e.g. a ```widget:quiz block) belongs to the markdown answer,
+    // not the presentation stream — otherwise one widget line would replace the whole reply.
+    var inFence = false;
+
     for (var line in lines) {
       line = line.trim();
       if (line.isEmpty) continue;
-      
+      if (line.startsWith('```')) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence || !line.startsWith('{')) continue;
+
       try {
         final jsonMap = jsonDecode(line);
-        final node = PresentationNode.fromJson(jsonMap);
+        if (jsonMap is! Map || !jsonMap.containsKey('type')) continue;
+        final node = PresentationNode.fromJson(Map<String, dynamic>.from(jsonMap));
         parsedNodes.add(node);
       } catch (e) {
         debugPrint('Failed to parse Presentation Node: $e\\nLine: $line');

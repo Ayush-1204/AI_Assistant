@@ -2,11 +2,38 @@ import logging
 import asyncio
 import os
 import psutil
-from typing import ClassVar, Dict, Any
+from typing import Any
 
 from app.services.ai.tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
+
+# Friendly names whose process image name differs from the spoken name
+_PROCESS_ALIASES = {
+    "word": "winword", "powerpoint": "powerpnt", "edge": "msedge", "browser": "chrome",
+    "calculator": "calculatorapp", "calc": "calculatorapp", "vscode": "code", "vs code": "code",
+}
+# Never terminate these, whatever the model asks for
+_PROTECTED_PROCESSES = {
+    "system", "explorer", "svchost", "csrss", "wininit", "winlogon", "lsass", "services", "smss",
+    "dwm", "python", "pythonw", "uvicorn", "conhost", "fontdrvhost", "sihost", "taskhostw",
+}
+
+
+def _process_stem(name: str) -> str:
+    name = name.lower().strip()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _matching_processes(app_name: str) -> list:
+    """Processes whose image name equals the requested app (case-insensitive, .exe optional)."""
+    wanted = _process_stem(app_name)
+    wanted = _PROCESS_ALIASES.get(wanted, wanted)
+    return [
+        proc for proc in psutil.process_iter(["name"])
+        if proc.info["name"] and _process_stem(proc.info["name"]) == wanted
+    ]
+
 
 class AppLauncherTool(BaseTool):
     name = "app_launcher"
@@ -100,35 +127,34 @@ class AppLauncherTool(BaseTool):
                     else:
                         return {"status": "error", "message": f"Could not find any installed application matching '{app_name}'"}
                 
-                import threading
                 import subprocess
-                def _launch(): 
-                    # If it's a URI or shell command, use subprocess directly, otherwise use start with empty title
-                    if target.startswith("explorer shell:") or target.endswith(":"):
-                        cmd = target if target.startswith("explorer") else f"explorer {target}"
-                        subprocess.run(cmd, shell=True)
+                def _launch():
+                    # No shell: Store apps go through explorer, everything else (exe names, .lnk paths,
+                    # URIs like "spotify:") through ShellExecute via os.startfile.
+                    if target.startswith("explorer shell:"):
+                        subprocess.Popen(["explorer", target[len("explorer "):]])
                     else:
-                        subprocess.run(f'start "" "{target}"', shell=True)
-                        
-                threading.Thread(target=_launch).start()
+                        os.startfile(target)
+
+                await asyncio.to_thread(_launch)
                 return {"status": "success", "message": f"Sent launch command for {app_name}"}
 
             elif action == "check_running":
                 if not app_name: return {"status": "error", "message": "app_name required"}
-                is_running = False
-                for proc in psutil.process_iter(['name']):
-                    if proc.info['name'] and app_name.lower() in proc.info['name'].lower():
-                        is_running = True
-                        break
+                is_running = bool(_matching_processes(str(app_name)))
                 return {"status": "success", "is_running": is_running, "app": app_name}
                 
             elif action in ("close_app", "close"):
                 if not app_name: return {"status": "error", "message": "app_name required"}
+                if _PROCESS_ALIASES.get(_process_stem(str(app_name)), _process_stem(str(app_name))) in _PROTECTED_PROCESSES:
+                    return {"status": "error", "message": f"Refusing to close protected system process '{app_name}'"}
                 closed = False
-                for proc in psutil.process_iter(['name']):
-                    if proc.info['name'] and app_name.lower() in proc.info['name'].lower():
-                        proc.kill()
+                for proc in _matching_processes(str(app_name)):
+                    try:
+                        proc.terminate()
                         closed = True
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
                 return {"status": "success", "message": f"Closed {app_name}" if closed else f"Could not find running instance of {app_name}"}
 
             elif action in ("minimize_app", "minimize"):
@@ -140,7 +166,8 @@ class AppLauncherTool(BaseTool):
                 [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
                 '@
                 Add-Type -MemberDefinition $sig -name NativeMethods -namespace Win32 -ErrorAction SilentlyContinue
-                $procs = Get-Process | Where-Object {{ $_.MainWindowTitle -match "{app_name}" -or $_.Name -match "{app_name}" }}
+                $q = [regex]::Escape($env:AIDEN_APP_NAME)
+                $procs = Get-Process | Where-Object {{ $_.MainWindowTitle -match $q -or $_.Name -match $q }}
                 $minimized = $false
                 foreach ($p in $procs) {{
                     if ($p.MainWindowHandle -ne 0) {{
@@ -150,7 +177,12 @@ class AppLauncherTool(BaseTool):
                 }}
                 if ($minimized) {{ Write-Output "Success" }} else {{ Write-Output "Not Found" }}
                 """
-                res = subprocess.run(["powershell", "-Command", ps_script], capture_output=True, text=True)
+                # app_name is passed via the environment, never interpolated into the script
+                env = {**os.environ, "AIDEN_APP_NAME": str(app_name)}
+                res = await asyncio.to_thread(
+                    subprocess.run, ["powershell", "-Command", ps_script],
+                    capture_output=True, text=True, timeout=15, env=env,
+                )
                 if "Success" in res.stdout:
                     return {"status": "success", "message": f"Minimized {app_name}"}
                 else:

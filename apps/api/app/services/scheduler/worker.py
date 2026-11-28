@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.reminder import Reminder
 from app.db.models.scheduled_job import JobStatus, ScheduledJob
 from app.services.scheduler.dispatcher import AgentDispatcher
+from app.core.background import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ class SchedulerWorker:
             await self.db.commit()
             
             for job in jobs:
-                asyncio.create_task(self.dispatcher.execute_job(job.id))
+                spawn(self.dispatcher.execute_job(job.id))
 
     async def reschedule_completed_cron_jobs(self) -> None:
         """After a cron job completes, compute next_run_at and reset to PENDING."""

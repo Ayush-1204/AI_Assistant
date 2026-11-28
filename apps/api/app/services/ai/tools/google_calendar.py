@@ -2,6 +2,7 @@ import json
 
 from app.integrations.google.calendar import GoogleCalendarService
 from app.services.ai.tools.base import BaseTool
+from app.core.background import spawn
 
 
 class CalendarTool(BaseTool):
@@ -129,7 +130,7 @@ class CalendarTool(BaseTool):
                     async def _delayed_broadcast():
                         await asyncio.sleep(1.0)
                         await calendar_ws_manager.send_personal_message({"type": "CALENDAR_SYNC_UPDATE"}, user_id)
-                    asyncio.create_task(_delayed_broadcast())
+                    spawn(_delayed_broadcast())
                 except Exception:
                     pass
                 
@@ -141,7 +142,7 @@ class CalendarTool(BaseTool):
                 try:
                     from app.routers.dashboard import calendar_ws_manager
                     import asyncio
-                    asyncio.create_task(calendar_ws_manager.send_personal_message({"type": "CALENDAR_SYNC_UPDATE"}, user_id))
+                    spawn(calendar_ws_manager.send_personal_message({"type": "CALENDAR_SYNC_UPDATE"}, user_id))
                 except Exception:
                     pass
                     

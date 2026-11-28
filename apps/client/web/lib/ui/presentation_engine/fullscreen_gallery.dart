@@ -108,6 +108,7 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
             top: 40,
             right: 20,
             child: IconButton(
+              tooltip: 'Close',
               icon: const Icon(Icons.close, color: Colors.white, size: 32),
               onPressed: () => Navigator.of(context).pop(),
             ),
@@ -136,6 +137,7 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
               left: 20,
               top: MediaQuery.of(context).size.height / 2 - 24,
               child: IconButton(
+                tooltip: 'Previous image',
                 icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white, size: 36),
                 onPressed: _previousPage,
               ),
@@ -147,6 +149,7 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
               right: 20,
               top: MediaQuery.of(context).size.height / 2 - 24,
               child: IconButton(
+                tooltip: 'Next image',
                 icon: const Icon(Icons.arrow_forward_ios, color: Colors.white, size: 36),
                 onPressed: _nextPage,
               ),

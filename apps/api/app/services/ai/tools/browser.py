@@ -87,6 +87,9 @@ class PlaywrightBrowserTool(BaseTool):
             "required": ["action", "url"],
         }
 
+    # Has its own 45 s deadline in execute(); give the orchestrator's timeout a little headroom
+    timeout_seconds = 50.0
+
     @property
     def requires_confirmation(self) -> bool:
         return False
@@ -161,7 +164,7 @@ class PlaywrightBrowserTool(BaseTool):
                             const meta = img ? `[META_IMAGE: ${img}]\\n\\n` : '';
                             meta + document.body.innerText;
                         """
-                        result = "\\n".join(parts) if parts else await page.evaluate(js_extract)
+                        result = "\n".join(parts) if parts else await page.evaluate(js_extract)
                     else:
                         js_extract = """
                             const img = document.querySelector('meta[property="og:image"]')?.content || document.querySelector('meta[name="twitter:image"]')?.content || '';
@@ -220,7 +223,7 @@ class PlaywrightBrowserTool(BaseTool):
                             const meta = img ? `[META_IMAGE: ${img}]\\n\\n` : '';
                             meta + document.body.innerText;
                         """
-                        result = "\\n".join(parts) if parts else await page.evaluate(js_extract)
+                        result = "\n".join(parts) if parts else await page.evaluate(js_extract)
                     else:
                         js_extract = """
                             const img = document.querySelector('meta[property="og:image"]')?.content || document.querySelector('meta[name="twitter:image"]')?.content || '';

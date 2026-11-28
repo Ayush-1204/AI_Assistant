@@ -11,6 +11,8 @@ class CodeInterpreterTool(BaseTool):
     A tool that executes untrusted Python code in a secure E2B cloud sandbox.
     Useful for data analysis, chart generation, or verifying complex mathematics natively.
     """
+    timeout_seconds = 120.0
+
 
     def __init__(self, api_key: str | None = None):
         super().__init__()

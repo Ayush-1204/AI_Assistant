@@ -272,6 +272,8 @@ class NewsSearchTool(BaseTool):
     Searches for news from trusted, location-aware publishers.
     Returns structured articles with exact title, URL, source domain, image, and publish date.
     """
+    timeout_seconds = 90.0
+
 
     @property
     def name(self) -> str:

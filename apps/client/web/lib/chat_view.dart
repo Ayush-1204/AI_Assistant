@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart';
 import 'widgets/hover_zoom_image.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -24,6 +25,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'ui/presentation_engine/renderer.dart';
 import 'ui/presentation_engine/models.dart';
 import 'widgets/chat_input_pill.dart';
+import 'ui/widgets_engine/widget_scope.dart';
 
 class CollageSyntax extends md.InlineSyntax {
   CollageSyntax() : super(r'\[COLLAGE:(.*?)\]');
@@ -220,6 +222,7 @@ class _GalleryViewState extends State<_GalleryView> {
             top: 40,
             left: 20,
             child: IconButton(
+              tooltip: 'Close',
               icon: const Icon(Icons.close, color: Colors.white, size: 30),
               onPressed: () => Navigator.of(context).pop(),
             ),
@@ -299,8 +302,9 @@ class _LoadingDotsState extends State<LoadingDots>
           children: List.generate(3, (i) {
             double offset = 0;
             double progress = (_controller.value * 3) - i;
-            if (progress >= 0 && progress <= 1)
+            if (progress >= 0 && progress <= 1) {
               offset = -5 * (0.5 - (progress - 0.5).abs()) * 2;
+            }
             return Container(
               margin: const EdgeInsets.symmetric(horizontal: 2),
               transform: Matrix4.translationValues(0, offset, 0),
@@ -397,17 +401,18 @@ class _ActiveVoiceBarState extends ConsumerState<ActiveVoiceBar>
                 }),
               ),
               const SizedBox(width: 8),
-              InkWell(
+              Tooltip(message: 'Cancel', child: InkWell(
                 onTap: () {
                   final p = ref.read(chatProvider.notifier);
                   if (ref.read(chatProvider).isListening) p.toggleListening();
-                  if (ref.read(chatProvider).isVoiceTyping)
+                  if (ref.read(chatProvider).isVoiceTyping) {
                     p.toggleVoiceTyping();
+                  }
                 },
                 child: const Icon(Icons.close, color: Colors.white70, size: 18),
-              ),
+              )),
               const SizedBox(width: 16),
-              InkWell(
+              Tooltip(message: 'Send', child: InkWell(
                 onTap: () {
                   final state = ref.read(chatProvider);
                   final p = ref.read(chatProvider.notifier);
@@ -418,7 +423,7 @@ class _ActiveVoiceBarState extends ConsumerState<ActiveVoiceBar>
                   if (state.isVoiceTyping) p.toggleVoiceTyping();
                 },
                 child: const Icon(Icons.check, color: Colors.white, size: 20),
-              ),
+              )),
               const SizedBox(width: 16),
             ],
           ),
@@ -440,6 +445,8 @@ class ChatView extends ConsumerStatefulWidget {
 class _ChatViewState extends ConsumerState<ChatView> {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  // Measured height of the chat pill; sizes the blur band behind the chat bar.
+  final ValueNotifier<double> _pillHeight = ValueNotifier<double>(64);
 
   @override
   void initState() {
@@ -463,6 +470,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
   void dispose() {
     _controller.dispose();
     _scrollController.dispose();
+    _pillHeight.dispose();
     super.dispose();
   }
 
@@ -649,6 +657,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
                   _buildHeaderAction(Icons.push_pin, "Pinned"),
                   const SizedBox(width: 16),
                   IconButton(
+                      tooltip: 'More options',
                       icon: const Icon(Icons.more_vert),
                       onPressed: () {},
                       color: Colors.white.withValues(alpha: 0.6)),
@@ -659,6 +668,16 @@ class _ChatViewState extends ConsumerState<ChatView> {
             Expanded(
               child: Consumer(builder: (context, ref, child) {
                 final chatState = ref.watch(chatProvider);
+                // Show a spinner instead of a blank page while a conversation's history loads.
+                if (chatState.isLoadingHistory && chatState.messages.isEmpty) {
+                  return const Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+                    ),
+                  );
+                }
                 return ListView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(24, 24, 24, 160),
@@ -777,7 +796,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
 
                     // Only animate the very last assistant message if it just arrived
                     bool isLatestAssistant = isAssistant &&
-                        (index - 1 == chatState.messages.length - 1) &&
+                        (index == chatState.messages.length - 1) &&
                         !chatState.isSending;
 
                     // Clean text for the editor (without base64 blobs or document tags)
@@ -875,7 +894,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                         // During streaming: use the live typed node list so each node
                                         // renders the moment it arrives rather than waiting for all nodes.
                                         // After stream ends: fall back to full-string parse for history rendering.
-                                        final msgStateIndex = index - 1;
+                                        final msgStateIndex = index; // same index the provider uses for metadata / live nodes
                                         final isThisMessageStreaming = isAssistant &&
                                             chatState.isSending &&
                                             msgStateIndex == chatState.messages.length - 1;
@@ -905,7 +924,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                             mdBody = AiMessageRenderer(
                                               text: processedMsg,
                                               isAssistant: isAssistant,
-                                              isStreaming: isAssistant && chatState.isSending && index - 1 == chatState.messages.length - 1,
+                                              isStreaming: isAssistant && chatState.isSending && index == chatState.messages.length - 1,
                                               inlineSyntaxes: [CollageSyntax()],
                                               builders: {'collage': CollageElementBuilder(context)},
                                           imageBuilder: (uri, title, alt) {
@@ -1082,28 +1101,38 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                             crossAxisAlignment:
                                                 CrossAxisAlignment.start,
                                             children: [
-                                                mdBody,
+                                                // Lets ```widget:*``` blocks in this message save state
+                                                // (checklists), show a placeholder while streaming, and send
+                                                // follow-up prompts (suggestion cards).
+                                                WidgetBlockScope(
+                                                  conversationId: chatState.conversationId,
+                                                  messageIndex: index,
+                                                  isStreaming: chatState.isSending &&
+                                                      index == chatState.messages.length - 1,
+                                                  onPrompt: (prompt) => ref.read(chatProvider.notifier).sendMessage(prompt),
+                                                  child: mdBody,
+                                                ),
                                               
                                           if (chatState.messageMetadata[
-                                                      index - 1] !=
+                                                      index] !=
                                                   null) ...[
                                             if (chatState.messageMetadata[
-                                                        index - 1]![
+                                                        index]![
                                                     'requires_confirmation'] ==
                                                 true)
                                               _PlanApprovalRequestPanel(
                                                   metadata:
                                                       chatState.messageMetadata[
-                                                          index - 1]!),
+                                                          index]!),
                                             _ExplainabilityPanel(
                                                 metadata: chatState
-                                                    .messageMetadata[index - 1]),
+                                                    .messageMetadata[index]),
                                           ],
                                           const SizedBox(height: 12),
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              InkWell(
+                                              Tooltip(message: 'Copy', child: InkWell(
                                                 onTap: () {
                                                   Clipboard.setData(ClipboardData(
                                                       text: displayMsg));
@@ -1112,9 +1141,9 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                                     size: 16,
                                                     color: Colors.white
                                                         .withValues(alpha: 0.5)),
-                                              ),
+                                              )),
                                                 const SizedBox(width: 16),
-                                                InkWell(
+                                                Tooltip(message: 'Read aloud', child: InkWell(
                                                   onTap: () => ref
                                                       .read(chatProvider.notifier)
                                                       .readAloud(displayMsg),
@@ -1124,9 +1153,9 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                                       color: Colors.white
                                                           .withValues(
                                                               alpha: 0.5)),
-                                                ),
+                                                )),
                                                 const SizedBox(width: 16),
-                                                InkWell(
+                                                Tooltip(message: 'Good response', child: InkWell(
                                                   onTap: () {},
                                                   child: Icon(
                                                       Icons.thumb_up_outlined,
@@ -1134,9 +1163,9 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                                       color: Colors.white
                                                           .withValues(
                                                               alpha: 0.5)),
-                                                ),
+                                                )),
                                                 const SizedBox(width: 16),
-                                                InkWell(
+                                                Tooltip(message: 'Bad response', child: InkWell(
                                                   onTap: () {},
                                                   child: Icon(
                                                       Icons.thumb_down_outlined,
@@ -1144,9 +1173,9 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                                       color: Colors.white
                                                           .withValues(
                                                               alpha: 0.5)),
-                                                ),
+                                                )),
                                                 const SizedBox(width: 16),
-                                                InkWell(
+                                                Tooltip(message: 'Regenerate', child: InkWell(
                                                   onTap: () => ref
                                                       .read(chatProvider.notifier)
                                                       .regenerateLastResponse(),
@@ -1155,7 +1184,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
                                                       color: Colors.white
                                                           .withValues(
                                                               alpha: 0.5)),
-                                                ),
+                                                )),
                                             ],
                                           )
                                         ],
@@ -1178,6 +1207,61 @@ class _ChatViewState extends ConsumerState<ChatView> {
           ], // End main Column children
         ), // End main Column
         
+        // Progressive blur under the floating chat bar: messages scrolling behind it soften
+        // instead of showing sharply around the pill. Its top edge sits exactly at the top of the
+        // pill (measured, so it follows the pill when it grows). Hidden on the empty (centred-bar) screen.
+        Consumer(builder: (context, ref, child) {
+          final isEmpty = ref.watch(chatProvider.select((s) => s.messages.isEmpty));
+          return ValueListenableBuilder<double>(
+            valueListenable: _pillHeight,
+            builder: (context, pillHeight, _) {
+          // pill + the 24 px bottom padding of the chat bar region + any bottom safe-area inset.
+          final bandHeight = pillHeight + 24 + MediaQuery.of(context).padding.bottom;
+          return Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: bandHeight,
+            child: IgnorePointer(
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 400),
+                opacity: isEmpty ? 0.0 : 1.0,
+                child: Stack(
+                  children: [
+                    // Stacked bands: blur grows toward the bottom edge.
+                    for (final (fraction, sigma) in const [(1.0, 4.0), (0.7, 8.0), (0.4, 14.0)])
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: bandHeight * fraction,
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ),
+                    Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.black.withValues(alpha: 0.0), Colors.black.withValues(alpha: 0.55)],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+            },
+          );
+        }),
+
         // Floating Chat Bar Region
             Consumer(builder: (context, ref, child) {
               final isListening = ref.watch(chatProvider).isListening;
@@ -1228,7 +1312,10 @@ class _ChatViewState extends ConsumerState<ChatView> {
                               ),
                             ),
                           ),
-                        ChatInputPill(controller: _controller, onSend: () => _handleSend(_controller.text)),
+                        _MeasureSize(
+                          onChange: (size) => _pillHeight.value = size.height,
+                          child: ChatInputPill(controller: _controller, onSend: () => _handleSend(_controller.text)),
+                        ),
                       ], // End Column children
                     ), // End Column
                   ), // End AnimatedAlign
@@ -2058,6 +2145,7 @@ class _DashboardWidgetCardState extends State<_DashboardWidgetCard>
                 child: Row(
                   children: [
                     IconButton(
+                        tooltip: 'Previous',
                         icon: Icon(Icons.chevron_left,
                             color: Colors.white.withValues(alpha: 0.5)),
                         onPressed: () {
@@ -2066,6 +2154,7 @@ class _DashboardWidgetCardState extends State<_DashboardWidgetCard>
                               curve: Curves.ease);
                         }),
                     IconButton(
+                        tooltip: 'Next',
                         icon: Icon(Icons.chevron_right,
                             color: Colors.white.withValues(alpha: 0.5)),
                         onPressed: () {
@@ -2231,7 +2320,7 @@ class _PlanApprovalCardState extends State<_PlanApprovalCard>
   IconData _iconFor(String toolName) =>
       _toolIcons.entries.firstWhere(
         (e) => toolName.contains(e.key),
-        orElse: () => MapEntry('', Icons.build_outlined),
+        orElse: () => const MapEntry('', Icons.build_outlined),
       ).value;
 
   String _formatArgs(Map args) {
@@ -2403,7 +2492,7 @@ class _PlanApprovalCardState extends State<_PlanApprovalCard>
                                         ),
                                       ),
                                       if (_editMode)
-                                        GestureDetector(
+                                        Tooltip(message: isEnabled ? 'Remove step' : 'Add step back', child: GestureDetector(
                                           onTap: () => setState(() => _enabled[i] = !_enabled[i]),
                                           child: Icon(
                                             isEnabled ? Icons.remove_circle_outline : Icons.add_circle_outline,
@@ -2412,7 +2501,7 @@ class _PlanApprovalCardState extends State<_PlanApprovalCard>
                                                 ? Colors.redAccent.withValues(alpha: 0.7)
                                                 : Colors.greenAccent.withValues(alpha: 0.7),
                                           ),
-                                        ),
+                                        )),
                                     ],
                                   ),
                                 ),
@@ -2523,12 +2612,12 @@ class _UserMessageEditor extends StatefulWidget {
   final VoidCallback onCopy;
 
   const _UserMessageEditor({
-    Key? key,
+    super.key,
     required this.initialText,
     required this.markdownBody,
     required this.onSave,
     required this.onCopy,
-  }) : super(key: key);
+  });
 
   @override
   State<_UserMessageEditor> createState() => _UserMessageEditorState();
@@ -2744,6 +2833,7 @@ class _SentAttachmentPillState extends State<_SentAttachmentPill> {
               top: 16,
               right: 16,
               child: IconButton(
+                tooltip: 'Close',
                 icon: const Icon(Icons.close, color: Colors.white, size: 32),
                 onPressed: () => Navigator.pop(context),
               ),
@@ -2855,3 +2945,32 @@ class _SentAttachmentPillState extends State<_SentAttachmentPill> {
   }
 }
 
+/// Reports its child's size after layout (used to fit the chat-bar blur to the pill).
+class _MeasureSize extends SingleChildRenderObjectWidget {
+  final ValueChanged<Size> onChange;
+  const _MeasureSize({required this.onChange, required Widget super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderMeasureSize(onChange);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderMeasureSize renderObject) {
+    renderObject.onChange = onChange;
+  }
+}
+
+class _RenderMeasureSize extends RenderProxyBox {
+  ValueChanged<Size> onChange;
+  Size? _last;
+  _RenderMeasureSize(this.onChange);
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (size != _last) {
+      _last = size;
+      final s = size;
+      WidgetsBinding.instance.addPostFrameCallback((_) => onChange(s));
+    }
+  }
+}

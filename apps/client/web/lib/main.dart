@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -5,6 +6,8 @@ import 'package:flutter/gestures.dart';
 import 'login_view.dart';
 import 'layout.dart';
 import 'providers/auth_provider.dart';
+import 'ui/feedback.dart';
+import 'ui/widgets_engine/widget_gallery.dart';
 
 class _AppScrollBehavior extends MaterialScrollBehavior {
   @override
@@ -18,13 +21,37 @@ void main() {
   runApp(const ProviderScope(child: SecondBrainApp()));
 }
 
-class SecondBrainApp extends StatelessWidget {
+class SecondBrainApp extends ConsumerStatefulWidget {
   const SecondBrainApp({super.key});
+
+  @override
+  ConsumerState<SecondBrainApp> createState() => _SecondBrainAppState();
+}
+
+class _SecondBrainAppState extends ConsumerState<SecondBrainApp> {
+  late final bool _startLoggedIn;
+
+  @override
+  void initState() {
+    super.initState();
+    final auth = ref.read(authProvider.notifier);
+    // A token saved in this browser survives a page refresh.
+    _startLoggedIn = ref.read(authProvider).isAuthenticated;
+    auth.onSessionExpired = () {
+      showErrorToast('Your session expired — please sign in again.');
+      appNavigatorKey.currentState?.pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginView()),
+        (_) => false,
+      );
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Second Brain AI',
+      navigatorKey: appNavigatorKey,
+      scaffoldMessengerKey: appMessengerKey,
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       scrollBehavior: _AppScrollBehavior(),
@@ -42,8 +69,13 @@ class SecondBrainApp extends StatelessWidget {
         textTheme: GoogleFonts.interTextTheme(ThemeData.dark().textTheme),
         scaffoldBackgroundColor: Colors.black,
       ),
-      home: const LoginView(),
+      home: _startLoggedIn ? const MainLayout() : const LoginView(),
       onGenerateRoute: (settings) {
+        // Review page for the interactive chat widgets: /#/widget-gallery
+        // (debug builds, or a release build with --dart-define=WIDGET_GALLERY=true).
+        if ((kDebugMode || const bool.fromEnvironment('WIDGET_GALLERY')) && settings.name == '/widget-gallery') {
+          return MaterialPageRoute(builder: (_) => const WidgetGalleryPage());
+        }
         if (settings.name != null && settings.name!.startsWith('/auth/callback')) {
           final uri = Uri.parse(settings.name!);
           final token = uri.queryParameters['token'];

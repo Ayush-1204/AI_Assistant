@@ -6,15 +6,16 @@ import logging
 import httpx
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from jose import JWTError, jwt
 from pydantic import BaseModel
 
 from app.config import settings
 from app.dependencies import (
     get_context_builder,
+    get_current_user,
     get_provider_router,
     get_tool_orchestrator,
 )
+from app.utils.jwt import decode_access_token
 from app.services.ai.planner.executor import AgentExecutor
 from app.services.ai.planner.planner import Planner
 from app.services.ai.tools.strategies import NativeFunctionStrategy
@@ -27,15 +28,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["Voice"])
 
 
-def _resolve_user_id_from_token(token: str | None) -> int:
-    """Decode JWT token and return user_id, or fall back to 1 for dev."""
+def _resolve_user_id_from_token(token: str | None) -> int | None:
+    """Decode the JWT passed as ?token= and return the user id, or None if missing/invalid."""
     if not token:
-        return 1
+        return None
+    sub = decode_access_token(token).get("sub")
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        return int(payload.get("sub", 1))
-    except (JWTError, ValueError):
-        return 1
+        return int(sub) if sub is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 class TTSRequest(BaseModel):
@@ -43,7 +44,7 @@ class TTSRequest(BaseModel):
 
 
 @router.post("/tts")
-async def tts_endpoint(request: TTSRequest):
+async def tts_endpoint(request: TTSRequest, current_user=Depends(get_current_user)):
     """
     Multi-tiered Fallback TTS Orchestrator:
     Priority: Deepgram -> ElevenLabs -> Edge TTS
@@ -151,7 +152,7 @@ async def tts_endpoint(request: TTSRequest):
 
 
 @router.post("/transcribe")
-async def transcribe_endpoint(file: UploadFile = File(...)):
+async def transcribe_endpoint(file: UploadFile = File(...), current_user=Depends(get_current_user)):
     bytes_data = await file.read()
     stt = WhisperProvider()
 
@@ -167,6 +168,9 @@ async def dictate_websocket(
     token: str | None = Query(default=None),
 ):
     user_id = _resolve_user_id_from_token(token)
+    if user_id is None:
+        await websocket.close(code=1008)
+        return
     logger.debug(f"[Dictate WS] user_id={user_id}")
     await websocket.accept()
     stt = WhisperProvider()
@@ -213,6 +217,9 @@ async def voice_websocket(
     tool_orchestrator=Depends(get_tool_orchestrator),
 ):
     user_id = _resolve_user_id_from_token(token)
+    if user_id is None:
+        await websocket.close(code=1008)
+        return
     logger.debug(f"[Voice WS] conversation_id={conversation_id} user_id={user_id}")
 
     strategy = NativeFunctionStrategy(tool_orchestrator.registry)

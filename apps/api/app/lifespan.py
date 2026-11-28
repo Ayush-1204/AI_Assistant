@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -24,15 +25,15 @@ async def lifespan(app: FastAPI):
         print("Booting Proactive Scheduler daemon...")
         scheduler = boot_scheduler()
         
-        from app.dependencies import _router_instance
+        from app.dependencies import get_provider_router
         from app.services.scheduler.reflection import ReflectionLoop
         print("Booting Daily Reflection Loop...")
-        reflection = ReflectionLoop(provider=_router_instance)
-        import asyncio
+        # get_provider_router() builds the router on first use; reading the module-level
+        # instance here (before any request) handed the loop None.
+        reflection = ReflectionLoop(provider=get_provider_router())
         reflection_task = asyncio.create_task(reflection.start_loop())
 
     from app.services.documents.background import document_cleanup_loop
-    import asyncio
     print("Booting Document Cleanup Daemon...")
     cleanup_task = asyncio.create_task(document_cleanup_loop())
 

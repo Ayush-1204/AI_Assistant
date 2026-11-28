@@ -2,6 +2,7 @@ import json
 import logging
 from typing import Any
 
+from app.services.ai.context.widgets_prompt import UPFRONT_PLANNER_WIDGET_RULE
 from app.services.ai.providers.base import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ You must decide:
 5. `reasoning`: A short explanation of why this plan was chosen.
 
 CRITICAL INSTRUCTION: If the request requires multiple independent facts or news topics, you MUST break them down into separate, independent tasks in the `tasks` array. Do NOT group them into a single broad task.
-- For weather requests, the 'Local Weather' capability automatically handles user geolocation internally. Do NOT create separate geolocation tasks for weather.
+{UPFRONT_PLANNER_WIDGET_RULE}- For weather requests, the 'Local Weather' capability automatically handles user geolocation internally. Do NOT create separate geolocation tasks for weather.
 - For calendar event scheduling, you MUST use 'start_time' and 'end_time' with absolute ISO-8601 date-time strings. Do NOT use relative offsets (like time_offset_hours).
 - Do NOT schedule 'Knowledge Search' or 'Image Retrieval' for conversational chatter, user names, or self-introductions (e.g., "my name is X").
 - When a document is attached, do NOT assume its semantic or visual content from the filename alone. Do NOT schedule 'Image Retrieval' or external knowledge searches based solely on a filename. 

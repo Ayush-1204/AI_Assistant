@@ -7,6 +7,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:record/record.dart';
 import '../api_client.dart';
 import 'auth_provider.dart';
+import '../ui/feedback.dart';
 
 class PendingFile {
   final String name;
@@ -44,6 +45,8 @@ class ChatState {
   /// Live list of presentation nodes arriving over SSE, keyed by message index.
   /// Used to render nodes incrementally during streaming without re-parsing the full string.
   final Map<String, List<Map<String, dynamic>>> streamingNodes;
+  /// True while a conversation's history is being fetched after switching chats.
+  final bool isLoadingHistory;
 
   ChatState({
     this.conversationId,
@@ -65,6 +68,7 @@ class ChatState {
     this.pendingPlan,
     this.pendingPlanMsgIndex,
     this.streamingNodes = const {},
+    this.isLoadingHistory = false,
   }) : messages = messages ?? [];
 
   ChatState copyWith({
@@ -89,6 +93,7 @@ class ChatState {
     int? pendingPlanMsgIndex,
     Map<String, List<Map<String, dynamic>>>? streamingNodes,
     bool clearStreamingNodes = false,
+    bool? isLoadingHistory,
   }) {
     return ChatState(
       conversationId: conversationId ?? this.conversationId,
@@ -110,6 +115,7 @@ class ChatState {
       pendingPlan: clearPendingPlan ? null : (pendingPlan ?? this.pendingPlan),
       pendingPlanMsgIndex: clearPendingPlan ? null : (pendingPlanMsgIndex ?? this.pendingPlanMsgIndex),
       streamingNodes: clearStreamingNodes ? {} : (streamingNodes ?? this.streamingNodes),
+      isLoadingHistory: isLoadingHistory ?? this.isLoadingHistory,
     );
   }
 }
@@ -142,6 +148,8 @@ class ChatNotifier extends StateNotifier<ChatState> {
   final Map<int, Map<String, int>> _visibleNodeCodeLens = {};
   final Map<int, int> _currentMsgIndices = {};
   final Map<int, bool> _streamIsActives = {};
+  // Set when the user presses Stop, so the resulting stream error isn't reported as a failure.
+  bool _userAborted = false;
   
   // Cache to prevent race conditions where fetching from API misses messages during active streams
   final Map<int, List<String>> _localMessagesCache = {};
@@ -223,6 +231,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
        messages: [],
        isProcessing: false,
        loadingText: null,
+       isLoadingHistory: false,
     );
     
     // Prevent fetching from API if a stream is actively running and we have the local cache
@@ -236,7 +245,14 @@ class ChatNotifier extends StateNotifier<ChatState> {
         return;
     }
     
+    state = state.copyWith(isLoadingHistory: true);
     final detail = await _apiClient.fetchConversation(id);
+    // The user may have switched again while this was loading.
+    if (state.conversationId != id) return;
+    state = state.copyWith(isLoadingHistory: false);
+    if (detail.isEmpty) {
+      showErrorToast("Couldn't load this conversation. Please try again.");
+    }
     if (detail.isNotEmpty && detail.containsKey('messages')) {
       final List<dynamic> msgData = detail['messages'];
       final parsed = msgData.map((m) {
@@ -245,7 +261,8 @@ class ChatNotifier extends StateNotifier<ChatState> {
       }).toList();
       
       state = state.copyWith(messages: parsed);
-      _localMessagesCache[id] = parsed;
+      // Separate copy: the stream code appends to the cache, which must not mutate the visible list.
+      _localMessagesCache[id] = List.of(parsed);
     } else {
       state = state.copyWith(messages: []);
       _localMessagesCache[id] = [];
@@ -551,7 +568,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
               if (node is Map && node.containsKey('type')) {
                 final type = node['type'];
                 if (['Heading', 'Paragraph', 'Math', 'Code', 'Markdown'].contains(type)) {
-                  result += (node['text']?.toString() ?? '') + ' ';
+                  result += '${node['text']?.toString() ?? ''} ';
                 } else if (type == 'Timeline') {
                   final events = node['events'] as List<dynamic>? ?? [];
                   for (final event in events) {
@@ -567,7 +584,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
               }
             } catch (_) {}
           }
-          result += line + ' ';
+          result += '$line ';
         }
         return result.replaceAll(RegExp(r'\*|_|#'), '').trim();
       }
@@ -579,7 +596,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       String currentChunk = '';
       final words = cleanText.split(' ');
       for (final word in words) {
-        currentChunk += word + ' ';
+        currentChunk += '$word ';
         if (currentChunk.trim().length > 15 && RegExp(r'[.!?\n]$').hasMatch(word)) {
           chunks.add(currentChunk.trim());
           currentChunk = '';
@@ -645,14 +662,18 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
           bool didUpdate = false;
           final newMsgs = List<String>.from(state.messages);
-          final streamingKey = "${convId}_${currentMsgIndex}";
+          final streamingKey = "${convId}_$currentMsgIndex";
           final currentNodes = List<Map<String, dynamic>>.from(state.streamingNodes[streamingKey] ?? []);
           
           if (currentNodes.isEmpty && visibleMessageLen < networkMessageBuffer.length) {
-              visibleMessageLen = (visibleMessageLen + 3).clamp(0, networkMessageBuffer.length);
+              visibleMessageLen = _revealTarget(
+                  networkMessageBuffer,
+                  (visibleMessageLen + 3).clamp(0, networkMessageBuffer.length),
+                  current: visibleMessageLen,
+                  streamActive: streamIsActive);
               _visibleMessageLens[convId] = visibleMessageLen;
               if (currentMsgIndex >= 0 && currentMsgIndex < newMsgs.length) {
-                  newMsgs[currentMsgIndex] = "Assistant: " + networkMessageBuffer.substring(0, visibleMessageLen);
+                  newMsgs[currentMsgIndex] = "Assistant: ${networkMessageBuffer.substring(0, visibleMessageLen)}";
               }
               didUpdate = true;
           }
@@ -667,7 +688,11 @@ class ChatNotifier extends StateNotifier<ChatState> {
                   if (currentLen < targetLen) {
                       final remaining = targetLen - currentLen;
                       final step = (remaining * 0.3).ceil().clamp(1, 15);
-                      visibleNodeTextLen[id] = (currentLen + step).clamp(0, targetLen);
+                      visibleNodeTextLen[id] = _revealTarget(
+                          networkNodeTextBuffers[id]!,
+                          (currentLen + step).clamp(0, targetLen),
+                          current: currentLen,
+                          streamActive: streamIsActive);
                       node['text'] = networkNodeTextBuffers[id]!.substring(0, visibleNodeTextLen[id]!);
                       currentNodes[i] = node;
                       didUpdate = true;
@@ -696,6 +721,40 @@ class ChatNotifier extends StateNotifier<ChatState> {
           }
       });
    }
+  static final _fenceLine = RegExp(r'^[ \t]*```', multiLine: true);
+
+  /// Adjusts how far the typewriter may reveal [buf] so ```widget:<type> blocks are never typed out
+  /// character by character: a fence's opening line appears at once, and a widget block's JSON is
+  /// revealed in one step (the chat shows a loading card until its closing fence arrives).
+  int _revealTarget(String buf, int proposed, {required int current, required bool streamActive}) {
+    var target = proposed;
+    var inFence = false;
+    var widgetFence = false;
+    for (final m in _fenceLine.allMatches(buf)) {
+      if (m.start >= target && !(inFence && widgetFence)) break;
+      final lineEnd = buf.indexOf('\n', m.start);
+      if (!inFence) {
+        if (lineEnd == -1) {
+          // Opening line not complete yet: wait at its start rather than flash "```wid…".
+          if (!streamActive) return buf.length;
+          return m.start > current ? m.start : current;
+        }
+        inFence = true;
+        widgetFence = buf.substring(m.end, lineEnd).trim().startsWith('widget:');
+        if (target < lineEnd + 1) target = lineEnd + 1;
+      } else {
+        if (widgetFence) {
+          final end = lineEnd == -1 ? buf.length : lineEnd + 1;
+          if (target < end) target = end;
+        }
+        inFence = false;
+        widgetFence = false;
+      }
+    }
+    if (inFence && widgetFence) target = buf.length;
+    return target.clamp(current, buf.length);
+  }
+
   void removeAttachment(int index) {
     if (index >= 0 && index < state.pendingFiles.length) {
       final updatedFiles = List<PendingFile>.from(state.pendingFiles)..removeAt(index);
@@ -705,6 +764,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
   void stopGenerating() {
     if (state.isProcessing) {
+      _userAborted = true;
       _apiClient.abortChatStream();
       state = state.copyWith(isProcessing: false, loadingText: null);
     }
@@ -755,6 +815,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       }
     } catch (e) {
       debugPrint('approvePlan error: $e');
+      if (!_userAborted) showErrorToast("Couldn't run the approved plan — ${friendlyError(e)}.");
     } finally {
       state = state.copyWith(isProcessing: false);
     }
@@ -763,7 +824,9 @@ class ChatNotifier extends StateNotifier<ChatState> {
   void addMessage(String msg) {
     final newMsgs = [...state.messages, msg];
     if (state.conversationId != null) {
-      _localMessagesCache[state.conversationId!] = newMsgs;
+      // Separate copy: sharing one list made the first reply chunk add "Assistant: " twice
+      // (once through the cache, once to the state), leaving an empty duplicate reply.
+      _localMessagesCache[state.conversationId!] = List.of(newMsgs);
     }
     state = state.copyWith(messages: newMsgs);
   }
@@ -774,6 +837,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       await _apiClient.truncateConversation(state.conversationId!, index);
     } catch (e) {
       debugPrint("Failed to truncate conversation: $e");
+      showErrorToast("Couldn't edit this message — ${friendlyError(e)}.");
       return;
     }
     state = state.copyWith(messages: state.messages.sublist(0, index));
@@ -824,6 +888,9 @@ class ChatNotifier extends StateNotifier<ChatState> {
         state = state.copyWith(shouldAutoExitVoiceMode: true);
     }
     
+    _userAborted = false;
+    bool firstChunkReceived = false;
+    int? streamConvId;
     try {
       if (state.conversationId == null) {
          final newId = await _apiClient.createConversation("New Chat");
@@ -837,7 +904,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       
       state = state.copyWith(isProcessing: true, loadingText: "Thinking...");
       
-      final streamConvId = state.conversationId!;
+      streamConvId = state.conversationId!;
       _networkMessageBuffers[streamConvId] = "";
       _networkNodeTextBuffers[streamConvId] = {};
       _networkNodeCodeBuffers[streamConvId] = {};
@@ -846,8 +913,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
       _visibleNodeCodeLens[streamConvId] = {};
       _currentMsgIndices[streamConvId] = -1;
       _streamIsActives[streamConvId] = true;
-      
-      bool firstChunkReceived = false;
       
       final stream = _apiClient.sendChatMessageStream(
         state.conversationId.toString(), 
@@ -937,13 +1002,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
                    _currentMsgIndices[streamConvId] = expectedAssistantIndex;
                }
                final nodeMap = Map<String, dynamic>.from(data['node'] as Map);
-               _networkMessageBuffers[streamConvId] = (_networkMessageBuffers[streamConvId] ?? "") + jsonEncode(nodeMap) + "\n";
+               _networkMessageBuffers[streamConvId] = "${_networkMessageBuffers[streamConvId] ?? ""}${jsonEncode(nodeMap)}\n";
 
               // Update message string for persistence
               final newMsgs = List<String>.from(state.messages);
               if (_currentMsgIndices[streamConvId]! >= 0) {
                   final idx = _currentMsgIndices[streamConvId]!;
-                  final msgVal = "Assistant: " + _networkMessageBuffers[streamConvId]!;
+                  final msgVal = "Assistant: ${_networkMessageBuffers[streamConvId]!}";
                   if (idx < newMsgs.length) {
                       newMsgs[idx] = msgVal;
                   }
@@ -963,10 +1028,12 @@ class ChatNotifier extends StateNotifier<ChatState> {
                   currentNodes.add(nodeMap);
               }
               
-              if (isCurrentChat) state = state.copyWith(
+              if (isCurrentChat) {
+                state = state.copyWith(
                   messages: newMsgs,
                   streamingNodes: {...state.streamingNodes, streamingKey: currentNodes},
               );
+              }
 
               // Auto-compress voice mode to reveal widgets
               if (isCurrentChat && state.isVoiceModeExpanded) {
@@ -979,11 +1046,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
               // Agent halted — surface the plan card in the UI
               final rawPlan = data['plan'] as List<dynamic>? ?? [];
               final typedPlan = rawPlan.map((s) => Map<String, dynamic>.from(s as Map)).toList();
-              if (isCurrentChat) state = state.copyWith(
+              if (isCurrentChat) {
+                state = state.copyWith(
                 isProcessing: false,
                 pendingPlan: typedPlan,
                 pendingPlanMsgIndex: _currentMsgIndices[streamConvId]!,
               );
+              }
            }
          } catch (_) {}
       }
@@ -1037,19 +1106,25 @@ class ChatNotifier extends StateNotifier<ChatState> {
       
       state = state.copyWith(isProcessing: false);
     } catch (e) {
-      // Don't modify messages if the user explicitly cancelled the stream, just drop the connection natively
-      if (e.toString().contains('Connection closed') || e.toString().contains('Stream failed') || e.toString().contains('ClientException')) {
+      if (streamConvId != null) _streamIsActives[streamConvId] = false;
+      // The user pressed Stop: keep whatever arrived and stay quiet.
+      if (_userAborted) {
           state = state.copyWith(isProcessing: false, loadingText: null);
           return;
       }
-      final newMsgs = List<String>.from(state.messages);
-      if (newMsgs.isNotEmpty && newMsgs.last == "Assistant: ") {
-        newMsgs.removeLast();
+      debugPrint("Chat stream failed: $e");
+      final reason = friendlyError(e);
+      final isCurrentChat = streamConvId == null || state.conversationId == streamConvId;
+      if (!firstChunkReceived && isCurrentChat) {
+        // Nothing arrived: replace the silent gap with an inline explanation.
+        final errorMsg = "Assistant: ⚠️ I couldn't finish this reply — $reason. Please try again.";
+        final newMsgs = [...state.messages, errorMsg];
+        if (streamConvId != null) _localMessagesCache[streamConvId] = List.from(newMsgs);
+        state = state.copyWith(isProcessing: false, loadingText: null, messages: newMsgs);
+      } else {
+        state = state.copyWith(isProcessing: false, loadingText: null);
+        showErrorToast("The reply was cut off — $reason.");
       }
-      state = state.copyWith(
-        isProcessing: false, 
-        messages: newMsgs,
-      );
     } finally {
       state = state.copyWith(isSending: false);
     }

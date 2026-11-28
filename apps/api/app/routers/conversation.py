@@ -141,6 +141,29 @@ async def truncate_conversation(
     return {"status": "ok"}
 
 
+class WidgetStateUpdate(BaseModel):
+    checked: list[str]
+
+
+@router.patch(
+    "/{conversation_id}/messages/{message_index}/widgets/{widget_id}",
+    status_code=status.HTTP_200_OK,
+)
+async def update_widget_state(
+    conversation_id: int,
+    message_index: int,
+    widget_id: str,
+    data: WidgetStateUpdate,
+    current_user: User = Depends(get_current_user),
+    service: ConversationService = Depends(get_conversation_service),
+    message_service: MessageService = Depends(get_message_service),
+):
+    """Save a checklist widget's ticks into the stored assistant message (index = same ordering as /truncate)."""
+    await service.get_by_id(conversation_id, current_user.id)
+    await message_service.update_widget_state(conversation_id, message_index, widget_id, data.checked)
+    return {"status": "ok"}
+
+
 @router.post(
     "/{conversation_id}/generate-title",
     response_model=ConversationResponse,
@@ -160,4 +183,4 @@ async def generate_conversation_title(
     if not title:
         title = "New Conversation"
         
-    return await service.update_title(conversation_id, current_user.id, title)
+    return await service.update_title(conversation_id, current_user.id, title)

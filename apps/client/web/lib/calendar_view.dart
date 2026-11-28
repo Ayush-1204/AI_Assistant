@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'dart:convert';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'providers/auth_provider.dart';
+import 'ui/feedback.dart';
 
 // ─── Event color palette (cycles by hash) ─────────────────────────────────
 const _kEventColors = [
@@ -62,11 +63,11 @@ class _CalendarViewState extends ConsumerState<CalendarView>
     with TickerProviderStateMixin {
   CalView _view = CalView.month;
   late DateTime _focusDate; // selected day / week anchor / month anchor
-  Map<String, dynamic> _events = {};
+  final Map<String, dynamic> _events = {};
   final Set<String> _loadedMonths = {};
   bool _isLoading = true;
   bool _isFirstLoad = true;
-  int _slideDir = 1;
+  final int _slideDir = 1;
 
   late AnimationController _fadeCtrl;
   ScrollController? _timeGridScrollCtrl;
@@ -403,10 +404,10 @@ class _CalendarViewState extends ConsumerState<CalendarView>
           decoration: BoxDecoration(
             color: const Color(0xFF161618),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withOpacity(0.08), width: 1.5),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08), width: 1.5),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.5),
+                color: Colors.black.withValues(alpha: 0.5),
                 blurRadius: 32,
                 offset: const Offset(0, 16),
               )
@@ -420,27 +421,30 @@ class _CalendarViewState extends ConsumerState<CalendarView>
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   IconButton(
+                    tooltip: 'Edit event',
                     icon: const Icon(Icons.edit, color: Colors.white70, size: 20),
                     onPressed: () {
                       // TODO: Implement actual edit flow
                       Navigator.pop(ctx);
                     },
-                    hoverColor: Colors.white.withOpacity(0.1),
+                    hoverColor: Colors.white.withValues(alpha: 0.1),
                     splashRadius: 20,
                   ),
                   IconButton(
+                    tooltip: 'Delete event',
                     icon: const Icon(Icons.delete, color: Colors.white70, size: 20),
                     onPressed: () {
                       Navigator.pop(ctx);
                       _confirmDelete(event['id']);
                     },
-                    hoverColor: Colors.white.withOpacity(0.1),
+                    hoverColor: Colors.white.withValues(alpha: 0.1),
                     splashRadius: 20,
                   ),
                   IconButton(
+                    tooltip: 'Close',
                     icon: const Icon(Icons.close, color: Colors.white70, size: 20),
                     onPressed: () => Navigator.pop(ctx),
-                    hoverColor: Colors.white.withOpacity(0.1),
+                    hoverColor: Colors.white.withValues(alpha: 0.1),
                     splashRadius: 20,
                   ),
                 ],
@@ -467,9 +471,9 @@ class _CalendarViewState extends ConsumerState<CalendarView>
                           style: const TextStyle(fontSize: 22, color: Colors.white, fontWeight: FontWeight.w500),
                         ),
                         const SizedBox(height: 8),
-                        Text(
+                        const Text(
                           'From: \nTo: ',
-                          style: const TextStyle(fontSize: 14, color: Colors.white70),
+                          style: TextStyle(fontSize: 14, color: Colors.white70),
                         ),
                       ],
                     ),
@@ -486,7 +490,7 @@ class _CalendarViewState extends ConsumerState<CalendarView>
 
   Future<void> _showAddEventDialog([DateTime? preselected]) async {
     final selDate = preselected ?? _focusDate;
-    final selTime = const TimeOfDay(hour: 10, minute: 0);
+    const selTime = TimeOfDay(hour: 10, minute: 0);
 
     await showDialog(
       context: context,
@@ -503,7 +507,10 @@ class _CalendarViewState extends ConsumerState<CalendarView>
                   start.toUtc().toIso8601String(),
                   end.toUtc().toIso8601String(),
                 );
-          } catch (_) {}
+            showSuccessToast('Event "$title" added');
+          } catch (e) {
+            showErrorToast("Couldn't add the event — ${friendlyError(e)}");
+          }
           _fetchEvents(force: true);
         },
       ),
@@ -534,7 +541,10 @@ class _CalendarViewState extends ConsumerState<CalendarView>
       setState(() => _isLoading = true);
       try {
         await ref.read(apiClientProvider).deleteCalendarEvent(eventId);
-      } catch (_) {}
+        showSuccessToast('Event deleted');
+      } catch (e) {
+        showErrorToast("Couldn't delete the event — ${friendlyError(e)}");
+      }
       _fetchEvents(force: true);
     }
   }
@@ -602,9 +612,9 @@ class _CalendarViewState extends ConsumerState<CalendarView>
       child: Row(children: [
         _todayBtn(),
         const SizedBox(width: 12),
-        _navBtn(Icons.chevron_left, _goPrev),
+        _navBtn(Icons.chevron_left, _goPrev, tooltip: 'Previous'),
         const SizedBox(width: 4),
-        _navBtn(Icons.chevron_right, _goNext),
+        _navBtn(Icons.chevron_right, _goNext, tooltip: 'Next'),
         const SizedBox(width: 16),
         MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -674,7 +684,9 @@ class _CalendarViewState extends ConsumerState<CalendarView>
     }
   }
 
-  Widget _navBtn(IconData icon, VoidCallback onTap) => _BouncyButton(
+  Widget _navBtn(IconData icon, VoidCallback onTap, {required String tooltip}) => Tooltip(
+      message: tooltip,
+      child: _BouncyButton(
         onTap: onTap,
         child: Container(
           width: 32,
@@ -686,7 +698,7 @@ class _CalendarViewState extends ConsumerState<CalendarView>
           ),
           child: Icon(icon, size: 18, color: Colors.white60),
         ),
-      );
+      ));
 
   Widget _todayBtn() => _BouncyButton(
         onTap: _goToday,
@@ -822,7 +834,7 @@ class _CalendarViewState extends ConsumerState<CalendarView>
 
           return Expanded(
             child: _MonthCell(
-              key: ValueKey('${cellDate.toIso8601String()}'),
+              key: ValueKey(cellDate.toIso8601String()),
               cellDate: cellDate,
               monthName: monthName,
               isToday: isToday,
@@ -1555,12 +1567,12 @@ class _MonthCellState extends State<_MonthCell> {
               Positioned(
                 bottom: 4,
                 right: 4,
-                child: GestureDetector(
+                child: Tooltip(message: 'Add event', child: GestureDetector(
                   onTap: widget.onAddTap,
                   child: Icon(Icons.add_circle_outline,
                       size: 14,
                       color: Colors.white.withValues(alpha: 0.4)),
-                ),
+                )),
               ),
           ]),
         ),
@@ -1583,8 +1595,8 @@ class _WeekDayHeader extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: isToday
-          ? BoxDecoration(
-              border: const Border(
+          ? const BoxDecoration(
+              border: Border(
                   top: BorderSide(color: Colors.white, width: 2)))
           : null,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -2276,7 +2288,6 @@ class _RichAddEventDialog extends StatefulWidget {
   final Function(String title, String desc, DateTime start, DateTime end, bool allDay) onSave;
 
   const _RichAddEventDialog({
-    super.key,
     required this.initialDate,
     required this.initialTime,
     required this.onSave,
@@ -2342,8 +2353,11 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
     );
     if (t != null) {
       setState(() {
-        if (isStart) _startTime = t;
-        else _endTime = t;
+        if (isStart) {
+          _startTime = t;
+        } else {
+          _endTime = t;
+        }
       });
     }
   }
@@ -2358,10 +2372,10 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
         decoration: BoxDecoration(
           color: const Color(0xFF161618),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white.withOpacity(0.08), width: 1.5),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.08), width: 1.5),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.5),
+              color: Colors.black.withValues(alpha: 0.5),
               blurRadius: 32,
               offset: const Offset(0, 16),
             )
@@ -2377,14 +2391,15 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                 decoration: BoxDecoration(
                   color: const Color(0xFF232326),
-                  border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.05))),
+                  border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.05))),
                 ),
                 child: Row(
                   children: [
                     IconButton(
+                      tooltip: 'Close',
                       icon: const Icon(Icons.close, color: Colors.white70, size: 20),
                       onPressed: () => Navigator.pop(context),
-                      hoverColor: Colors.white.withOpacity(0.1),
+                      hoverColor: Colors.white.withValues(alpha: 0.1),
                       splashRadius: 20,
                     ),
                     const SizedBox(width: 8),
@@ -2406,7 +2421,7 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
                             gradient: const LinearGradient(colors: [Color(0xFF3B82F6), Color(0xFF2563EB)]),
                             borderRadius: BorderRadius.circular(20),
                             boxShadow: [
-                              BoxShadow(color: const Color(0xFF3B82F6).withOpacity(0.3), blurRadius: 8, offset: const Offset(0, 2))
+                              BoxShadow(color: const Color(0xFF3B82F6).withValues(alpha: 0.3), blurRadius: 8, offset: const Offset(0, 2))
                             ]
                           ),
                           child: const Text('Save', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontSize: 13)),
@@ -2428,8 +2443,8 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
                       style: const TextStyle(fontSize: 24, color: Colors.white, fontWeight: FontWeight.w400),
                       decoration: InputDecoration(
                         hintText: 'Add title and time',
-                        hintStyle: TextStyle(fontSize: 24, color: Colors.white.withOpacity(0.3)),
-                        enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white.withOpacity(0.2))),
+                        hintStyle: TextStyle(fontSize: 24, color: Colors.white.withValues(alpha: 0.3)),
+                        enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.2))),
                         focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF3B82F6), width: 2)),
                         isDense: true,
                         contentPadding: const EdgeInsets.only(bottom: 8),
@@ -2476,7 +2491,7 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
                                       value: _isAllDay,
                                       activeColor: const Color(0xFF3B82F6),
                                       checkColor: Colors.white,
-                                      side: BorderSide(color: Colors.white.withOpacity(0.4)),
+                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.4)),
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                                       onChanged: (v) => setState(() => _isAllDay = v ?? false),
                                     ),
@@ -2502,9 +2517,9 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
                         Expanded(
                           child: Container(
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.04),
+                              color: Colors.white.withValues(alpha: 0.04),
                               borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.white.withOpacity(0.1)),
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
                             ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2512,18 +2527,18 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                   decoration: BoxDecoration(
-                                    border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.05))),
+                                    border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.05))),
                                   ),
                                   child: Row(
                                     children: [
-                                      _iconBtn(Icons.format_bold),
-                                      _iconBtn(Icons.format_italic),
-                                      _iconBtn(Icons.format_underlined),
+                                      _iconBtn(Icons.format_bold, 'Bold'),
+                                      _iconBtn(Icons.format_italic, 'Italic'),
+                                      _iconBtn(Icons.format_underlined, 'Underline'),
                                       const SizedBox(width: 12),
-                                      _iconBtn(Icons.format_list_bulleted),
-                                      _iconBtn(Icons.format_list_numbered),
+                                      _iconBtn(Icons.format_list_bulleted, 'Bulleted list'),
+                                      _iconBtn(Icons.format_list_numbered, 'Numbered list'),
                                       const SizedBox(width: 12),
-                                      _iconBtn(Icons.link),
+                                      _iconBtn(Icons.link, 'Insert link'),
                                     ],
                                   ),
                                 ),
@@ -2565,7 +2580,7 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
-          color: active ? const Color(0xFF3B82F6).withOpacity(0.2) : Colors.transparent,
+          color: active ? const Color(0xFF3B82F6).withValues(alpha: 0.2) : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
@@ -2580,22 +2595,22 @@ class _RichAddEventDialogState extends State<_RichAddEventDialog> {
     );
   }
 
-  Widget _iconBtn(IconData icon) {
-    return InkWell(
+  Widget _iconBtn(IconData icon, String tooltip) {
+    return Tooltip(message: tooltip, child: InkWell(
       onTap: () {},
       borderRadius: BorderRadius.circular(4),
       child: Padding(
         padding: const EdgeInsets.all(4.0),
         child: Icon(icon, color: Colors.white54, size: 18),
       ),
-    );
+    ));
   }
 
   Widget _buildHoverBtn(String text, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
-      hoverColor: Colors.white.withOpacity(0.08),
+      hoverColor: Colors.white.withValues(alpha: 0.08),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500)),

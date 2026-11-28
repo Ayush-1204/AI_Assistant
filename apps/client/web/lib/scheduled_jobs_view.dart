@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'providers/auth_provider.dart';
+import 'ui/feedback.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PROVIDER
@@ -38,6 +39,7 @@ class ScheduledJobsNotifier
       refresh();
     } catch (e) {
       debugPrint('toggle error: $e');
+      showErrorToast("Couldn't pause/resume the job — ${friendlyError(e)}");
     }
   }
 
@@ -45,8 +47,10 @@ class ScheduledJobsNotifier
     try {
       await _api.deleteScheduledTask(id);
       refresh();
+      showSuccessToast('Scheduled job deleted');
     } catch (e) {
       debugPrint('delete error: $e');
+      showErrorToast("Couldn't delete the job — ${friendlyError(e)}");
     }
   }
 
@@ -64,6 +68,7 @@ class ScheduledJobsNotifier
         runAt: runAt,
       );
       refresh();
+      showSuccessToast('Scheduled job created');
     } catch (e) {
       debugPrint('create error: $e');
       rethrow;
@@ -88,6 +93,7 @@ class ScheduledJobsNotifier
         endRepeatAt: endRepeatAt,
       );
       refresh();
+      showSuccessToast('Scheduled job updated');
     } catch (e) {
       debugPrint('update error: $e');
       rethrow;
@@ -626,8 +632,9 @@ class _TaskDialogState extends State<_TaskDialog> {
       
       if (hour != '*') {
         int h = int.tryParse(hour) ?? 8;
-        if (h == 8) _time = 'Morning';
-        else if (h == 14) _time = 'Afternoon';
+        if (h == 8) {
+          _time = 'Morning';
+        } else if (h == 14) _time = 'Afternoon';
         else if (h == 20) _time = 'Evening';
         else if (h == 0) _time = 'Midnight';
         else {
@@ -636,8 +643,9 @@ class _TaskDialogState extends State<_TaskDialog> {
         }
       }
       
-      if (dayOfWeek == '1-5') _repeat = 'Weekdays';
-      else if (dayOfWeek == '1') _repeat = 'Weekly';
+      if (dayOfWeek == '1-5') {
+        _repeat = 'Weekdays';
+      } else if (dayOfWeek == '1') _repeat = 'Weekly';
       else if (dom == '1' && parts[3] == '*') _repeat = 'Monthly';
       else if (dom == '1' && parts[3] == '1') _repeat = 'Yearly';
       else _repeat = 'Daily';

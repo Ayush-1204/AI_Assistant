@@ -495,3 +495,174 @@ The `AiMessageRenderer` (which renders `HeadingWidget`/`ParagraphWidget` text) a
     - Introduced a sleek frosted glass pill (`BackdropFilter`) at the bottom right to house navigation arrows cleanly.
     - Added an animated dot indicator bound directly to the `_pageController` to display the active swipe state.
     - Applied `PageScrollPhysics(parent: ClampingScrollPhysics())` to the `PageView` to enable horizontal gesture swiping while explicitly removing native trackpad bouncing effects.
+
+
+## Phase 47: Security Hardening & Repo Hygiene
+**Status**: Completed (git history rewrite pending)
+- **Plan**: Close remotely exploitable endpoints and stop tracking private data in a public repo.
+- **Implementation**:
+  - **Repo hygiene**: Untracked `apps/client/web/.chrome_profile/` (cookies, saved logins, history), the SQLite DBs, `apps/api/data/`, `storage/uploads/` (personal PDFs), `calendars_debug.txt` and scratch files; extended `.gitignore`. History rewrite (filter-repo + force push) still to do.
+  - **`/skills/install`** (was unauthenticated remote code execution): now requires login, is off unless `ENABLE_SKILL_INSTALL=true`, validates the skill name and https URL.
+  - **`/media/generated`**: blocks `..\` traversal on Windows (basename + realpath containment), images only. **`/media/proxy`**: SSRF-checked on every redirect hop (`check_ssrf`, now also IPv6 / IPv4-mapped), images only, 15 MB cap, shared client.
+  - **Voice**: WebSockets reject missing/invalid tokens (they silently became user 1 because `SECRET_KEY` ≠ `JWT_SECRET`); `/voice/tts` and `/voice/transcribe` require login. JWT moved from python-jose to PyJWT on `SECRET_KEY` only.
+  - **OAuth**: `frontend_url` allowlist (localhost + `FRONTEND_ORIGINS`) so the JWT can't be redirected to another site. `/dashboard/budgets` requires login. CORS restricted to a localhost regex; debug routers merged and mounted only when `DEBUG`.
+  - **Desktop tools**: `close_app` matches exact process names with a protected-process list (it used to kill every process whose name *contained* the text); no `shell=True`; PowerShell input passed via env var. InjectionScanner is log-only for the user's own prompts.
+
+## Phase 48: AI Pipeline Bug Fixes & Latency
+**Status**: Completed
+- **Plan**: Fix silent pipeline bugs and cut the number of sequential LLM calls per message.
+- **Implementation**:
+  - **Bugs**: Intent classifier captured a `None` router at import; intent names compared in the wrong case (swarm/antigravity never ran); scheduled jobs built `MemoryService` without an extractor; the ReflectionLoop got `provider=None`; stream retries re-sent text already shown; Gemini treated every error (incl. 400/404) as retryable, sent the system prompt as a user turn and labelled all images JPEG; past images were re-sent every turn (and kept routing to vision); the oldest tool results were kept instead of the newest; literal `\n` strings reached the LLM; fake weather was returned on failure; fire-and-forget tasks could be garbage-collected (`core/background.spawn`).
+  - **Latency**: removed the unused evaluator call from streaming; validators and replans run in parallel and skip the LLM for deterministic/action tools; ToolRouter resolves capabilities by alias before asking an LLM; intent classification runs alongside context building; memory extraction moved to the background; history summaries are incremental and cached (one LLM call per 10 turns) and only unsummarized messages are loaded; passive provider health instead of blocking Gemini "ping" calls; pooled HTTP clients; per-tool timeouts; stateless tools built once.
+  - **Rate limits**: 429/quota errors now bench a model for its `retryDelay` and fall over instantly instead of retrying with sleeps (plain chat 34 s → 16 s while the Gemini Flash quota was exhausted).
+  - **Robustness**: a pipeline exception mid-stream now shows an apology message instead of dropping the connection; `AntigravityAgent` receives the API key; sandbox, swarm and image-generation intents only trigger on explicit wording (e.g. "plot sine waves" no longer becomes an image or a sandbox run).
+
+## Phase 49: Dependencies, Config & Provider Cleanup
+**Status**: Completed
+- **Plan**: Make a fresh install work and stop calling models that no longer exist.
+- **Implementation**:
+  - `requirements.txt` rewritten from a UTF-16 `pip freeze` (with unrelated neuroimaging packages and the stdlib-shadowing `pathlib` backport) into UTF-8 direct dependencies; added the missing `croniter`, `ddgs`, `e2b-code-interpreter`, `cloudscraper` (its absence made every news image fall back to launching Chromium); dev tools moved to `requirements-dev.txt`.
+  - Verified model IDs against each provider's `/models` endpoint: all 7 configured Groq models and the OpenRouter orpheus model were retired. Replaced with `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`; rebuilt routing chains (general stays on Gemini Flash; new `fast` chain for the intent classifier).
+  - `.env.example` now lists every setting including the required `SECRET_KEY`/`GEMINI_API_KEY`. 50 backend tests added (`tests/test_security.py`, `test_pipeline.py`, `test_widget_state.py`).
+
+## Phase 50: Web UI Consistency, Feedback & Navigation
+**Status**: Reverted — all web-client changes from Phases 50–51 (and the client parts of 47–48: SSE decoding fix, token persistence, configurable API URL) were rolled back at the user's request; the user's own in-progress client edits were kept. Backend changes remain.
+- **Plan**: One consistent look across pages, working buttons, visible feedback, correct redirects. Existing animation durations untouched.
+- **Implementation**:
+  - **Design tokens** (`ui/theme/app_tokens.dart`, `app_widgets.dart`): one surface/border/text palette, a single accent `#7B8CDE`, shared radii, type scale, `AppPageHeader` (72 px), primary/secondary buttons, `GlassCard`, `AppEmptyState`.
+  - **Shell**: page cross-fade on navigation, aligned sidebar icons, fade mask on the chat history list; frosted-glass composer pill plus a blurred scrim so messages don't show through under it.
+  - **Pages**: shared headers on Workspace, Chat, Library, Notes, Scheduled Jobs (Calendar bar aligned to the same height); Workspace mini-calendar weekday row and accent, news empty/error state with Retry, duplicate news/weather fetches removed; paused jobs readable with a PAUSED chip.
+  - **Working actions**: Chat header Search / Pinned / ⋮ (rename, pin, delete); message 👍/👎 and Copy confirmation; Library Start chat / Download with toasts; Notes New Note editor and full-note view; Calendar description formatting toolbar; tooltips on all icon-only buttons.
+  - **Navigation fixes**: Settings page was blank (nav index 10 vs 8 pages); Google account linking returned raw JSON outside the app and now lands back in Settings with a result toast; OAuth token scrubbed from the URL; login persists across refresh and expired sessions return to login.
+  - **Client fixes**: streamed emoji/Hindi no longer corrupted (`�`); configurable `API_BASE_URL`; new jobs keep their end-repeat date.
+
+## Phase 51: Interactive Chat Widgets
+**Status**: Rolled back and archived, then restored in Phase 52. The client code (widget engine + theme) and the backend widget prompt / planner rules were removed from the live code and saved with restore steps in `docs/archive/interactive-widgets/`. Still live: the checklist `PATCH` endpoint (`services/widget_state.py`) and the intent opt-in guards.
+- **Plan**: Gemini-style rich answers rendered from ```` ```widget:<type> ```` JSON blocks the model writes into its markdown (works in plain chats and tool answers).
+- **Implementation**:
+  - **Engine** (`lib/ui/widgets_engine/`): checklist, steps, timeline, stats tiles, quiz (scoring, explanations, retry), tabs, follow-up suggestions, heatmap, treemap, gauge, and `chart` with 16 kinds via fl_chart (bar, hbar, grouped/stacked bar, line, multi-line, area, stacked area, step line, scatter, bubble, pie, donut, radar, candlestick, histogram) with tooltips, legend toggles and nice axis steps.
+  - **Formula plots** (`function_plot`, math_expressions): live curves with parameter sliders, parametric mode and computed stat tiles.
+  - **Streaming**: half-received blocks show "Generating interactive visual…"; invalid blocks fall back to a normal code block. The presentation-node parser now ignores JSON inside code fences.
+  - **Checklist memory**: `PATCH /conversations/{id}/messages/{index}/widgets/{widget_id}` writes ticks into the stored message, so they survive reloads and the assistant sees them (verified live: "Done: item 2 … Remaining: 1, 3, 4, 5").
+  - **Prompts**: widget catalogue added to the system prompt and the presentation planner; the upfront planner no longer web-searches for plots/quizzes/checklists.
+  - **Review page**: debug-only `/#/widget-gallery` renders every widget and chart kind from sample JSON.
+
+## Phase 52: Frontend Feedback, Two Bug Fixes & Widgets Restored
+**Status**: Completed
+- **Plan**: Narrow, no-redesign pass over the web client: tell the user what is happening (errors, loading, icon labels), fix the two worst bugs, and bring the Phase 51 widgets back behind a deterministic intent pipeline. No layout/theme changes; existing animation durations untouched.
+- **Implementation**:
+  - **Feedback** (`lib/ui/feedback.dart`): app-wide toasts through a root `ScaffoldMessenger` key. A dio interceptor shows "Can't reach the server" (throttled to one per 10 s) and "Server error (5xx)". A failed chat reply now becomes an inline "⚠️ I couldn't finish this reply — reason" message instead of silently vanishing (only the Stop button stays quiet). Success/error toasts for Library upload/delete, Calendar add/delete, Scheduled Jobs create/update/delete/pause, and Tasks errors. Spinner while a conversation's history loads; news card shows "Couldn't load headlines" + Retry instead of a blank card.
+  - **Hover labels**: tooltips on every icon-only button (26 `IconButton`s plus the message actions Copy / Read aloud / Good / Bad / Regenerate, calendar ‹ › and formatting icons, voice-typing Cancel/Send, Remove attachment).
+  - **Bug: `�` in streamed emoji/Hindi**: SSE bytes are now decoded as one continuous UTF-8 stream (`Utf8Decoder` → `LineSplitter`) in a shared `_sse()` helper; an older stream can no longer close a newer one.
+  - **Bug: refresh logged you out**: the JWT is kept in `localStorage` and restored on start if not expired; a 401 from the server logs out with "Your session expired" and returns to Login.
+  - **Widgets back** (`lib/ui/widgets_engine/`, private `widget_tokens.dart` — not an app theme): all 12 widget types and 16 chart kinds from Phase 51. Gallery at `/#/widget-gallery` in debug builds or with `--dart-define=WIDGET_GALLERY=true`. Fixed: checklist ticks were saved against the wrong message index.
+  - **Widget pipeline** (`services/ai/widget_intent.py`): explicit rules decide *whether* a turn gets a widget and *which* (quiz, checklist, function_plot, chart, timeline, steps). A hinted turn gets a one-turn format instruction; when no fresh data is needed the upfront planner and web search are skipped (`skip_tools`). Plots beat the image-generation/sandbox intents; vision, research and swarm keep their pipelines. Each turn logs `[Widgets] hint=… skip_tools=…`. Widget catalogue lives in `services/ai/context/widgets_prompt.py`.
+  - **Verified**: 93 backend tests (43 new in `tests/test_widget_intent.py`); `flutter analyze` 0 errors; release build OK. Live: emoji + Hindi stream clean; "Quiz me on OS" → quiz, "plot two interfering sine waves with sliders" → function_plot, "steps to set up a python venv" → steps (all with no tool calls, valid JSON); "capital of France" → no widget. Headless Chrome: gallery renders, refresh keeps you signed in, a rejected token shows the toast and returns to Login, tooltips appear on hover.
+
+## Phase 53: Widget Loading Card, Chat-Bar Blur, Duplicate Replies & Pinch Peek
+**Status**: Completed
+- **Plan**: Fix issues found using Phase 52: widget JSON visible while generating, no blur behind the chat bar, empty duplicate replies, two-finger zoom not working on chat images.
+- **Implementation**:
+  - **No code while a widget generates**: the reply stream finished before the typewriter did, so the typewriter kept "typing" widget JSON after generation had ended, and half-typed JSON fell back to a code block. The typewriter now reveals a fence's opening line at once and a ```widget block's JSON in one step (`_revealTarget` in `chat_provider.dart`); ordinary code blocks still type out. While the block streams in, a new loading card (`widgets_engine/widget_placeholder.dart`) previews the widget type: wave-animated bars for charts, moving curves for formula plots, option pills for quizzes, rows for lists, with a shimmer sweep and a glowing type icon (1400 ms loop, the existing skeleton timing). Shown in the gallery under "Loading".
+  - **Blur behind the chat bar**: the composer pill is frosted glass (BackdropFilter, 72% fill) and a progressive blur band with a dark fade sits under the bar, so messages scrolling behind it blur out. The band's top edge sits exactly at the top of the pill: its height is the pill's measured height (`_MeasureSize`) plus the 24 px bottom padding, so it follows the pill when it grows (multi-line text, attachments). Hidden on the empty, centred-bar screen.
+  - **Duplicate empty replies** (pre-existing): `addMessage` and `switchSession` stored the same list object in the per-conversation cache and the visible state, so the first reply chunk added "Assistant: " twice and left an empty reply with an action row. The cache now holds its own copy. The chat view also read a reply's metadata and live nodes at `index - 1`, so "Why did you say that?" landed on the wrong (empty) message; now uses the message's own index.
+  - **Two-finger peek zoom**: a trackpad pinch over a chat or library image (`HoverZoomImage`) zooms it toward the cursor and eases back when the pointer leaves; the pinch is claimed so the browser no longer zooms the whole page. The existing hover zoom and its timing are unchanged. Pinch inside the full-screen viewers already worked.
+  - **Verified** in headless Chrome against the running backend: a live quiz reply never showed JSON; two follow-up messages in an existing chat produced exactly one reply each; pinch zoomed the inline image; blur visible behind the bar. `flutter analyze` 0 errors.
+
+## Phase 54: Animated Plots, Network Graph & Illustrated Step Slides
+**Status**: Completed
+- **Plan**: Match the reference workbench widgets: live-animated waves, a springy draggable network graph, and recipe / how-to answers as an illustrated step-by-step presentation (a "how to make a Neapolitan pizza" answer had come back as a plain numbered list).
+- **Implementation**:
+  - **Real-time plots** (`function_plot`): any formula using `t` (or `time` in parametric mode) animates live, e.g. `A*sin(k*x - w*t)`, with play/pause, restart, a live clock and 0.5×/1×/2× speed. The y-axis only grows while animating (no jitter), one evaluation context per frame keeps it smooth, and hover tooltips are on only while paused.
+  - **`widget:network`** (`network_graph.dart`): force-directed graph (Coulomb repulsion, Hooke springs, centring pull) on a Ticker. Drag a node and let go to see it spring back; tap to select (highlights its edges, "Selected: X (group) · n connections"); group legend; Repulsion / Spring-length sliders; Perturb. Hubs are drawn larger, and the simulation sleeps once settled.
+  - **Illustrated step slides** (`step_slides.dart`): steps with `image_query` (or `image`) play one step per slide: a photo per step, a progress bar, Prev/Next, "Start over", and a list-view toggle. Photos come from the new login-only `GET /media/image-search` (DDG, in-memory LRU cache) and load through `/media/proxy`; the other steps' photos preload. Step photos use the app's universal `HoverZoomImage` (10 s hover zoom plus two-finger peek), and slides page exactly like the Workspace news card (`PageView`, `nextPage`/`previousPage` at 300 ms `Curves.ease`, swipeable); the page area animates to each slide's measured height. An earlier 10 s fade was replaced at the user's request.
+  - **Pipeline**: "how to make/cook/bake/build/fix/draw …" and "recipe for …" → illustrated steps (an image_query on every step; software how-tos stay plain); "how to set up …" → steps; knowledge/dependency/topology graphs → network; plot instructions ask for `t` when the topic moves over time. How-to and graph hints now beat the image-generation intent ("how to draw a cat" is a guide; "draw me a cat" still makes an image), and all widget turns use the general model chain (the classifier had filed the pizza question as a "task" and a weaker model invented an "achar sauce" step).
+  - **Verified**: 106 backend tests; `flutter analyze` 0 errors. Live on the running backend: "how to make a neapaliton pizza?" → steps widget, 9 steps, an image_query on every step, no web search, rendered as photo slides. Headless Chrome: wave animates (clock running), node drag and spring-back, gallery samples for all three.
+
+## Phase 55: Requirements First (with Photos) for Things You Make
+**Status**: Completed
+- **Plan**: Guides for making something must list what's needed before the steps, and those items can have pictures too.
+- **Implementation**:
+  - **Widget**: `widget:steps` gains `requirements` (strings, `{item, amount?, image_query?}`, or groups `{group, items}`) and `requirements_image_query`. In slide view it is slide 1, "What you'll need" / "Before you start": a hero photo, groups, tick-off items with "x of y ready" (ticks survive slide changes), photo cards when items have pictures, and a "Got everything — start" button. The list view shows the same section above the steps. Amount placeholders like "–" are hidden.
+  - **Prompt / pipeline**: the catalogue and the per-turn instruction say that whenever something is made or built (recipes, crafts, DIY, projects) `requirements` come FIRST with amounts, grouped, with image queries for key items; software how-tos get a prerequisites list.
+  - **Image quality**: `/media/image-search` only keeps results whose title or URL mentions a word of the query (a celebrity poster had come back for "pizza stone") and returns 3 candidates; the client falls through to the next candidate when an image host refuses to serve one (basil and mozzarella were blank). The tick has a dark backing so it stays visible on bright photos.
+  - **Verified**: 106 backend tests; `flutter analyze` 0 errors. Live: "how to make a neapolitan pizza?" → requirements in 4 groups (Dough, Sauce, Cheese & Toppings, Tools, 17 items, each with amount + photo) plus a hero photo, then 9 illustrated steps.
+
+## Phase 56: Location-Aware News Briefing
+**Status**: Completed
+- **Plan**: "Tell me latest news today" returned a Brazil-centric global roundup for a user in Faridabad. A general news request should cover local (city, state), national (politics, economy, tech, sports, science) and world news.
+- **Implementation**:
+  - **Place from GPS** (`services/geo.py`): reverse geocoding (Nominatim, cached per ~1 km) turns the browser's coordinates into city / state / country. The system prompt now says where the user is and to prefer local → national → international results; the tool context gets `location`, so `news_search` picks regional publishers.
+  - **Briefing pipeline** (`services/ai/news_briefing.py`): whole-message general news requests ("latest news today", "headlines", "what's happening") skip the LLM upfront planner and run a fixed plan of parallel news searches: city, state, national × 5 topics, world, world tech, world business. Topic requests ("AI news", "cricket news") still go to the planner. The answer gets a section-order instruction, and the layout planner now honours `news_briefing` (per section: heading, one-line overview, one NewsCard per story, no story-only paragraphs, no duplicate stories).
+  - **Speed / quality**: briefing results skip the per-result LLM validation (sources are already trusted and 24 h fresh): 85 s → 53 s, first section at ~35 s. NewsCards are de-duplicated by URL/title while streaming. `executor.run/stream_run` accept a `plan_override`.
+  - **Verified**: 124 backend tests (new `tests/test_news_briefing.py`). Live on the running backend with Faridabad coordinates: sections Faridabad & Haryana → National (Politics, Economy & Business, Technology, Sports, Science & Health) → International; 14 unique NewsCards with images from HT, India Today, TOI, Moneycontrol, ET, Indian Express, The Hindu, CNBC.
+
+## Phase 57: News Card Redesign & Briefing Fixes
+**Status**: Completed
+- **Plan**: Fix the empty image area on news cards without pictures, a ```widget block showing as raw text inside a paragraph, and make the cards look better.
+- **Implementation**:
+  - **NewsCard redesign** (`presentation_engine/widgets.dart`): an image mosaic (hero + up to two stacked thumbnails, de-duplicated by host+path) with a colour-coded category tag on the photo (Politics red, Business amber, Tech accent, Sports green, Health sky, World violet, Local orange, …); a source row with the publisher's favicon (Google favicon service via `/media/proxy`) and relative time ("5h ago"); a headline with the repeated " - The Economic Times" / " | India Today" suffix removed; a 3-line summary; a coloured "Read full story →" whose arrow nudges on hover; and a hover lift with a stronger border and shadow (150 ms). The user's `HoverZoomWrapper` and full-screen gallery are kept.
+  - **No empty picture area**: each photo tries wsrv.nl, then our own `/media/proxy`, and is dropped if both fail; with no photos left the card collapses to text with a coloured category edge.
+  - **Widget fences in paragraphs**: a `widget:<type>{…}` squeezed onto one line (or into inline code) inside a Paragraph node is put back on its own lines, so it renders as the widget instead of raw text.
+  - **Briefings**: instruction and layout rule now say no widget blocks or market numbers that aren't in the articles (the first run had invented Nifty/Sensex values).
+  - **Verified**: 124 backend tests; `flutter analyze` 0 errors; live briefing in the browser shows the new cards with mosaics, tags, favicons and relative times.
+
+## Phase 58: Flowchart, System Pipeline, Sankey, 3D Surface, 3D Molecule, Stock & Match Widgets
+**Status**: Completed
+- **Plan**: Add seven new interactive widgets, following the reference screenshots: a real flowchart (not a network tree), a system-pipeline diagram, a Sankey flow, a 3D surface z=f(x,y), a 3D ball-and-stick molecule/crystal, a live stock card and a cricket match scorecard. Also make intent detection pick each one reliably, without false hits.
+- **Implementation** (client, `lib/ui/widgets_engine/`):
+  - **`flowchart.dart`**:
+    - Node kinds: start/end pills, process, decision diamond, input/output parallelogram, subprocess.
+    - Layered layout: back-edge detection, longest-path ranks, barycenter ordering.
+    - Orthogonal rounded edges with arrowheads and Yes/No labels.
+    - Loops are dashed and routed round the side they start on.
+    - Straight drops when the target sits underneath.
+    - "Walk through the flow" (Prev/Next step) with marching dashes into the current step, plus a details panel (note + code).
+  - **`pipeline.dart`**:
+    - Numbered stage cards (fixed height) joined by arrows. The active stage glows and its arrows march.
+    - Stats panel merges the global stats with the active stage's stats.
+    - Details panel has Prev/Next stage and a sample payload.
+  - **`sankey.dart`**:
+    - Columns from longest path, one shared scale, bezier ribbons.
+    - Hover tooltip "Flow: A → B".
+    - Tap a node, or a "Highlight a path" chip, to focus its upstream and downstream flows.
+  - **`surface3d.dart`**:
+    - Formula presets (math_expressions) with parameter sliders and a resolution control.
+    - Auto-rotate, drag to rotate.
+    - Depth-sorted, Lambert-shaded mesh with wireframe; animates when the formula uses `t`.
+    - Extrema stats.
+  - **`molecule3d.dart`**:
+    - Presets: water, methane, ammonia, CO₂, benzene, ethanol, NaCl 3×3×3, diamond/silicon. Custom atoms are supported, with bonds inferred by distance.
+    - Hill-order formula; element legend.
+    - Tap an atom for its details.
+    - Rotation-speed and atom-size sliders.
+  - **`stock.dart`**:
+    - Loads its own live data.
+    - Header: name, ticker, price, range change, 52-week range.
+    - RSI(14) badge. Market cap, P/E, forward P/E and gross margin tiles (index tiles for ^NSEI etc.).
+    - Ticker chips; SMA 20/50 and Volume toggles; 10D/1M/3M/6M/1Y ranges.
+    - Price line with dashed and dotted SMAs, volume bars, legend.
+  - **`match.dart`**:
+    - Team score tiles (overs, CRR, target) and a result pill.
+    - Worm chart with wicket falls as red dots / Over Manhattan toggle.
+    - "Focus death overs" (T20 last 5, ODI last 10).
+    - Charts only appear when real per-over data is supplied.
+  - Registry, placeholder labels/skeletons and gallery samples for all seven; `ApiClient.fetchStock`.
+- **Backend**:
+  - **`routers/market.py`**: `GET /market/stock?symbol=` (auth).
+    - Yahoo Finance v8 chart (1y daily: price, change, 52W high/low, close+volume points).
+    - quoteSummary fundamentals with cookie+crumb.
+    - 60 s cache; 404 for unknown symbols, 502 on upstream failure.
+  - **`widget_intent.py`**: rules for:
+    - flowchart: "flowchart", "flow diagram", "decision tree", "control flow";
+    - pipeline: "architecture of", "system diagram", "X pipeline" when explained/shown, not "my CI pipeline is failing";
+    - sankey: "sankey", "energy flow", "where does my budget go";
+    - surface3d: "z = f(x,y)", "3d surface", "loss landscape";
+    - molecule3d: "molecular structure", "3d model of methane", "crystal lattice";
+    - stock: tickers / "share price" / indices, not "in stock" or "chicken stock";
+    - match: "X vs Y score", "who won the match", not "credit score".
+  - The stock hint needs no web search (the card fetches prices, and the model must never write prices). The match hint forces live search and forbids inventing scores. Catalogue and planner rule updated in `widgets_prompt.py`.
+- **Verified**:
+  - 149 backend tests pass.
+  - `flutter analyze lib/ui/widgets_engine` reports no issues.
+  - Release gallery screenshots: flowchart loop/straight drops, equal pipeline cards, Sankey, 3D surface, molecule, live NVDA card (RSI, fundamentals, SMA lines, volume), match worm → Manhattan → death-overs focus.

@@ -22,7 +22,7 @@ class AiMessageRenderer extends StatelessWidget {
   final bool wrapInSelectionArea;
 
   const AiMessageRenderer({
-    Key? key,
+    super.key,
     required this.text,
     this.isAssistant = false,
     this.isStreaming = false,
@@ -31,7 +31,7 @@ class AiMessageRenderer extends StatelessWidget {
     this.inlineSyntaxes,
     this.blockSyntaxes,
     this.wrapInSelectionArea = true,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

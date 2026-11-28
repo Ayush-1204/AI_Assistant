@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     ENABLE_MULTI_STEP_AGENT: bool = True
     ENABLE_TOOL_RESULT_CACHE: bool = True
     MAX_TOOL_RETRIES_PER_STEP: int = 3
+    TOOL_TIMEOUT_SECONDS: float = 30.0
+    # Extra LLM pass grading the final non-streamed answer (streamed answers are never re-graded)
+    ENABLE_FINAL_EVALUATOR: bool = True
 
     # Web Search
     enable_web_search: bool = True
@@ -80,12 +83,21 @@ class Settings(BaseSettings):
     search_timeout: int = 15
     TAVILY_API_KEY: str | None = None
 
-    # JWT
+    # JWT — tokens are signed and verified with SECRET_KEY / ALGORITHM only.
+    # JWT_SECRET / JWT_ALGORITHM are accepted for backwards compatibility with old .env files but unused.
     SECRET_KEY: str
-    JWT_SECRET: str
-    JWT_ALGORITHM: str = "HS256"
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    JWT_SECRET: str | None = None
+    JWT_ALGORITHM: str | None = None
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
+
+    # Security
+    # Regex of browser origins allowed by CORS (any localhost / 127.0.0.1 port by default)
+    CORS_ORIGIN_REGEX: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
+    # Extra frontend origins allowed as OAuth redirect targets (localhost is always allowed)
+    FRONTEND_ORIGINS: list[str] = []
+    # Installing a skill downloads and executes remote Python code — keep off unless you trust the source
+    ENABLE_SKILL_INSTALL: bool = False
 
     # Gemini
     GEMINI_API_KEY: str

@@ -214,10 +214,10 @@ class _TasksViewState extends ConsumerState<TasksView> {
                   child: Text(task.priority.toUpperCase(),
                       style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5, color: pColor)),
                 ),
-                InkWell(
+                Tooltip(message: 'Delete task', child: InkWell(
                   onTap: () => _confirmDelete(task),
                   child: Icon(Icons.more_horiz, size: 16, color: Colors.white.withValues(alpha: 0.5)),
-                )
+                ))
               ],
             ),
             const SizedBox(height: 8),
@@ -289,6 +289,7 @@ class _TasksViewState extends ConsumerState<TasksView> {
                   children: [
                     const Text('Task Details', style: TextStyle(fontSize: 24, color: Colors.white, fontWeight: FontWeight.w600)),
                     IconButton(
+                      tooltip: 'Close',
                       icon: const Icon(Icons.close, color: Colors.white54),
                       onPressed: () => setState(() => _selectedTask = null),
                     ),

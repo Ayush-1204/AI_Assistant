@@ -213,7 +213,7 @@ def get_provider_router() -> ProviderRouter:
     if _router_instance is None:
         from app.services.ai.providers.openai_provider import OpenAICompatibleProvider
         _router_instance = ProviderRouter()
-        
+
         # 1. Google Gemini Native Providers (only real, available models)
         _router_instance.register_provider(GeminiProvider(model_name="gemini-3.7-flash", provider_name="gemini-3.7-flash"))
         _router_instance.register_provider(GeminiProvider(model_name="gemini-3.6-flash", provider_name="gemini-3.6-flash"))
@@ -224,51 +224,47 @@ def get_provider_router() -> ProviderRouter:
         _router_instance.register_provider(GeminiProvider(model_name="gemini-2.5-flash-lite", provider_name="gemini-2.5-flash-lite"))
         # gemini-flash is the canonical alias used by intent routing strategies
         _router_instance.register_provider(GeminiProvider(model_name="gemini-3.7-flash", provider_name="gemini-flash"))
-        
+
         # 2. Local Ollama Native Providers — DISABLED (laptop resource constraints)
         # Uncomment to re-enable when running on a capable machine
         # _router_instance.register_provider(OllamaProvider(model_name="qwen2.5-coder:14b", provider_name="ollama-coder"))
         # _router_instance.register_provider(OllamaProvider(model_name="deepseek-r1", provider_name="ollama-reasoning"))
         # _router_instance.register_provider(OllamaProvider(model_name="qwen3:8b", provider_name="ollama-default"))
-        
+
         # 3. Groq Fast OpenAI-Compatible Pipeline
         if settings.GROQ_API_KEY:
+            # Checked against GET /openai/v1/models (Oct 2026); the old llama/mixtral/gemma/qwen-2.5
+            # ids were all retired and every call to them 404'd before falling over.
             groq_models = [
-                "qwen3.6-27b",
-                "llama-3.1-8b-instant",
-                "llama-guard-3-8b",
-                "qwen-2.5-32b",
-                "qwen-2.5-coder-32b",
-                "mixtral-8x7b-32768",
-                "gemma2-9b-it"
+                "openai/gpt-oss-20b",
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b",
             ]
             for mdl in groq_models:
                 p_name = mdl.split("/")[-1] if "/" in mdl else mdl
                 _router_instance.register_provider(OpenAICompatibleProvider(
-                    api_key=settings.GROQ_API_KEY, 
-                    base_url="https://api.groq.com/openai/v1", 
+                    api_key=settings.GROQ_API_KEY,
+                    base_url="https://api.groq.com/openai/v1",
                     model_name=mdl,
                     provider_name=f"groq-{p_name}"
                 ))
-            
+
         # 4. OpenRouter Scalable OpenAI-Compatible Pipeline
         if settings.OPENROUTER_API_KEY:
             openrouter_models = [
                 "meta-llama/llama-3.3-70b-instruct",
                 "openai/gpt-oss-120b",
                 "openai/gpt-oss-20b",
-                "openai/gpt-oss-safeguard-20b",
-                "canopylabs/orpheus-vl-english"
             ]
             for mdl in openrouter_models:
                 p_name = mdl.split("/")[-1] if "/" in mdl else mdl
                 _router_instance.register_provider(OpenAICompatibleProvider(
                     api_key=settings.OPENROUTER_API_KEY,
                     base_url="https://openrouter.ai/api/v1",
-                    model_name=mdl, 
+                    model_name=mdl,
                     provider_name=f"openrouter-{p_name}"
                 ))
-            
+
     return _router_instance
 
 
@@ -362,11 +358,11 @@ def get_retrieval_service(
     embedding_service: EmbeddingService = Depends(
         get_embedding_service,
     ),
-    
+
     result_fusion: ResultFusion = Depends(
         get_result_fusion,
     ),
-    
+
     reranker: Reranker = Depends(
         get_reranker,
     ),
@@ -497,6 +493,48 @@ def get_google_tasks_service(db: AsyncSession = Depends(get_db)) -> GoogleTasksS
 # Tool Orchestrator
 # ==========================================================
 
+_shared_tools: list | None = None
+
+
+def _get_shared_tools() -> list:
+    """Stateless tools, built once per process instead of on every request."""
+    global _shared_tools
+    if _shared_tools is None:
+        from app.services.ai.tools.arxiv import ArxivTool
+        from app.services.ai.tools.code_interpreter import CodeInterpreterTool
+        from app.services.ai.tools.image_search import ImageSearchTool
+        from app.services.ai.tools.news_search import NewsSearchTool
+        from app.services.ai.tools.semantic_scholar import SemanticScholarTool
+        from app.services.ai.tools.vision_analysis import VisionAnalysisTool
+        from app.services.ai.tools.weather import WeatherTool
+        from app.services.ai.tools.wikipedia import WikipediaTool
+        from app.services.ai.tools.wolfram import WolframAlphaTool
+
+        tools = [
+            CurrentTimeTool(),
+            WeatherTool(),
+            CalculatorTool(),
+            CodeInterpreterTool(settings.E2B_API_KEY),
+            WikipediaTool(),
+            ImageSearchTool(),
+            WolframAlphaTool(settings.WOLFRAM_ALPHA_APP_ID),
+            ArxivTool(),
+            SemanticScholarTool(),
+            MCPAdapterTool(),
+            BrowserAXTreeTool(),
+            SystemControlTool(),
+            AppLauncherTool(),
+            BrowserAutomationTool(),
+            PlaywrightBrowserTool(),
+            VisionAnalysisTool(),
+        ]
+        if settings.enable_web_search and settings.default_search_provider == "tavily":
+            tools.append(WebSearchTool(TavilySearchProvider()))
+            tools.append(NewsSearchTool())
+        _shared_tools = tools
+    return _shared_tools
+
+
 def get_tool_orchestrator(
     retrieval_service: RetrievalService = Depends(get_retrieval_service),
     memory_service: MemoryService = Depends(get_memory_service),
@@ -506,44 +544,19 @@ def get_tool_orchestrator(
     db: AsyncSession = Depends(get_db),
 ) -> ToolOrchestrator:
 
-    from app.services.ai.tools.weather import WeatherTool
-    from app.services.ai.tools.code_interpreter import CodeInterpreterTool
-    from app.services.ai.tools.wikipedia import WikipediaTool
-    from app.services.ai.tools.image_search import ImageSearchTool
-    from app.services.ai.tools.wolfram import WolframAlphaTool
-    from app.services.ai.tools.arxiv import ArxivTool
-    from app.services.ai.tools.semantic_scholar import SemanticScholarTool
-    from app.services.ai.tools.news_search import NewsSearchTool
-    
     registry = ToolRegistry()
-    registry.register(CurrentTimeTool())
-    registry.register(WeatherTool())
-    registry.register(CalculatorTool())
-    registry.register(CodeInterpreterTool(settings.E2B_API_KEY))
-    
-    registry.register(WikipediaTool())
-    registry.register(ImageSearchTool())
-    registry.register(WolframAlphaTool(settings.WOLFRAM_ALPHA_APP_ID))
-    registry.register(ArxivTool())
-    registry.register(SemanticScholarTool())
+    for tool in _get_shared_tools():
+        registry.register(tool)
+
+    # Tools bound to this request's DB session / user data
     registry.register(DocumentSearchTool(retrieval_service, memory_service))
     registry.register(MemorySearchTool(memory_service))
-    
     registry.register(NotesTool(note_service))
     registry.register(TasksTool(task_service))
     registry.register(RemindersTool(reminder_service))
-    registry.register(MCPAdapterTool())
-    registry.register(BrowserAXTreeTool())
-    
-    registry.register(SystemControlTool())
-    registry.register(AppLauncherTool())
-    registry.register(BrowserAutomationTool())
-    registry.register(PlaywrightBrowserTool())
+    # Keeps screenshot state between steps, so one per request
     registry.register(ComputerControlTool())
-    
-    from app.services.ai.tools.vision_analysis import VisionAnalysisTool
-    registry.register(VisionAnalysisTool())
-    
+
     if settings.GOOGLE_CLIENT_ID:
         oauth_repo = OAuthRepository(db)
         auth_service = GoogleAuthService(oauth_repo)
@@ -551,16 +564,7 @@ def get_tool_orchestrator(
         registry.register(GmailTool(GoogleGmailService(auth_service)))
         registry.register(DriveTool(GoogleDriveService(auth_service)))
         registry.register(GoogleTasksTool(GoogleTasksService(auth_service)))
-    
-    if settings.enable_web_search:
-        search_provider = None
-        if settings.default_search_provider == "tavily":
-            search_provider = TavilySearchProvider()
-        
-        if search_provider:
-            registry.register(WebSearchTool(search_provider))
-            registry.register(NewsSearchTool())
-            
+
     return ToolOrchestrator(registry)
 
 # ==========================================================
@@ -606,30 +610,29 @@ def get_ai_service_standalone(session) -> AIService:
     note_repo = get_note_repository(session)
     task_repo = get_task_repository(session)
     remind_repo = get_reminder_repository(session)
-    
+
     msg_svc = get_message_service(msg_repo, conv_repo)
     conv_svc = get_conversation_service(conv_repo)
-    mem_svc = get_memory_service(mem_repo)
-    
+    provider = get_provider_router()
+    mem_svc = get_memory_service(mem_repo, get_memory_extractor(provider))
+
     embed_provider = get_embedding_provider()
     embed_svc = get_embedding_service(embed_provider)
     fusion = get_result_fusion()
     reranker = get_reranker()
     retrieval_svc = get_retrieval_service(chunk_repo, embed_svc, fusion, reranker)
     context_builder = get_context_builder(msg_svc, mem_svc, retrieval_svc)
-    
+
     extractor_reg = get_extractor_registry()
     chunker = get_text_chunker()
     idx_svc = get_indexing_service(chunk_repo, doc_repo, embed_svc)
     doc_proc = get_document_processor(doc_repo, chunk_repo, extractor_reg, chunker, idx_svc)
-    
+
     note_svc = get_note_service(note_repo, doc_repo, doc_proc)
     task_svc = get_task_service(task_repo)
     remind_svc = get_reminder_service(remind_repo)
-    
+
     tool_orch = get_tool_orchestrator(retrieval_svc, mem_svc, note_svc, task_svc, remind_svc, session)
-    
-    provider = get_provider_router()
     return AIService(
         provider=provider,
         message_service=msg_svc,
@@ -671,10 +674,10 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
         )
-        
+
     lat = request.headers.get('X-User-Lat')
     lon = request.headers.get('X-User-Lon')
-    
+
     if lat and lon:
         try:
             f_lat = float(lat)
@@ -684,7 +687,7 @@ async def get_current_user(
                 user.last_known_lon = f_lon
                 # The user object is attached to the session via the repository,
                 # but to be completely safe, we should commit the change if we modified it.
-                # However, since `get_current_user` is a dependency, committing here could 
+                # However, since `get_current_user` is a dependency, committing here could
                 # interfere with the route's transaction. We will just set it and let the
                 # route's transaction handle the commit if applicable, or do a safe targeted commit.
                 repository.db.add(user)
@@ -714,9 +717,9 @@ def boot_scheduler():
             PushNotificationProvider(db)
         ])
         dispatcher = AgentDispatcher(
-            planner=None, 
-            executor=None, 
-            notification_service=notification_service, 
+            planner=None,
+            executor=None,
+            notification_service=notification_service,
             db=db
         )
         return SchedulerWorker(db, dispatcher)

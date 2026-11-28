@@ -138,6 +138,7 @@ class _MainLayoutState extends ConsumerState<MainLayout> with SingleTickerProvid
                                 ),
                               ),
                               IconButton(
+                                tooltip: _isSidebarOpen ? 'Collapse sidebar' : 'Expand sidebar',
                                 icon: Icon(_isSidebarOpen ? Icons.chevron_left : Icons.menu, color: Colors.white.withValues(alpha: 0.5)),
                                 onPressed: _toggleSidebar,
                               ),
@@ -328,10 +329,10 @@ class _SidebarHistoryItemState extends ConsumerState<_SidebarHistoryItem> {
                              Text(isPinned ? 'Unpin' : 'Pin', style: const TextStyle(color: Colors.white, fontSize: 13)),
                            ]),
                         ),
-                        PopupMenuItem(
+                        const PopupMenuItem(
                            value: 'delete',
                            height: 36,
-                           child: const Row(children: [
+                           child: Row(children: [
                              Icon(Icons.delete_outline, size: 15, color: Colors.redAccent),
                              SizedBox(width: 10),
                              Text('Delete', style: TextStyle(color: Colors.redAccent, fontSize: 13)),

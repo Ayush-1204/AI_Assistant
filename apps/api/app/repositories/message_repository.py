@@ -43,6 +43,18 @@ class MessageRepository:
 
         return list(result.scalars().all())
 
+    async def list_after(
+        self,
+        conversation_id: int,
+        after_id: int | None = None,
+    ) -> list[Message]:
+        """Messages of a conversation newer than after_id (all of them when after_id is None), oldest first."""
+        query = select(Message).where(Message.conversation_id == conversation_id)
+        if after_id is not None:
+            query = query.where(Message.id > after_id)
+        result = await self.db.execute(query.order_by(Message.id.asc()))
+        return list(result.scalars().all())
+
     async def update(
         self,
         message: Message,

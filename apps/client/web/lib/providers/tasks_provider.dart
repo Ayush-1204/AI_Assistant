@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api_client.dart';
 import 'auth_provider.dart';
+import '../ui/feedback.dart';
 
 class TaskItem {
   final String id;
@@ -88,6 +89,7 @@ class TasksNotifier extends StateNotifier<TasksState> {
       state = state.copyWith(isLoading: false, tasks: list);
     } catch (e) {
       state = state.copyWith(isLoading: false, error: e.toString());
+      showErrorToast("Couldn't load tasks — ${friendlyError(e)}");
     }
   }
 
@@ -104,6 +106,7 @@ class TasksNotifier extends StateNotifier<TasksState> {
       state = state.copyWith(tasks: [...state.tasks, nt]);
     } catch (e) {
       state = state.copyWith(error: e.toString());
+      showErrorToast("Couldn't create the task — ${friendlyError(e)}");
     }
   }
 
@@ -124,6 +127,7 @@ class TasksNotifier extends StateNotifier<TasksState> {
       // Revert on error
       updatedList[tIdx] = oldTask;
       state = state.copyWith(tasks: updatedList, error: e.toString());
+      showErrorToast("Couldn't update the task — ${friendlyError(e)}");
     }
   }
 
@@ -134,6 +138,7 @@ class TasksNotifier extends StateNotifier<TasksState> {
       await _apiClient.deleteTask(id);
     } catch (e) {
       state = state.copyWith(tasks: oldList, error: e.toString());
+      showErrorToast("Couldn't delete the task — ${friendlyError(e)}");
     }
   }
 }

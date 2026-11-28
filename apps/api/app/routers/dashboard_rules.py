@@ -299,10 +299,18 @@ def _generate_rule_based_calendar_summary(today_events_titles: list) -> str:
             ]
             return random.choice(opts)
             
-        opts = [
+        if count == 1:
+            # "Busy day! 1 things…" / "1 events" read wrong; single events get their own phrasing
+            opts = [
+                f"Just one thing on the calendar today: {next_event}.",
+                f"Your only event today is {next_event}.",
+                f"A light day: {next_event} is all that's scheduled.",
+            ]
+        else:
+          opts = [
             f"You have {count} events scheduled today. Next up: {next_event}.",
             f"Busy day! {count} things on the agenda, starting with {next_event}.",
-            f"Your calendar shows {count} events. Don't forget about {next_event}.",
+            f"Your calendar shows {count} {'event' if count == 1 else 'events'}. Don't forget about {next_event}.",
             f"First up on your {count}-event schedule is {next_event}.",
             f"It's a full day with {count} events. Next is {next_event}.",
             f"Stay focused! You have {count} events, beginning with {next_event}.",
@@ -310,7 +318,7 @@ def _generate_rule_based_calendar_summary(today_events_titles: list) -> str:
             f"{count} tasks await you today. {next_event} is your next priority.",
             f"Pace yourself today. You have {count} events, starting with {next_event}.",
             f"A packed schedule of {count} events today. Next up: {next_event}."
-        ]
+          ]
         base = random.choice(opts)
         
     if special_event:

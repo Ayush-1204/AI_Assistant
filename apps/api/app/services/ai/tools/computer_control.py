@@ -21,6 +21,8 @@ class ComputerControlTool(BaseTool):
     A foundational tool for Agentic Desktop Automation.
     Allows the AI to take screenshots, map semantic elements to physical coordinates, and manipulate the OS directly.
     """
+    timeout_seconds = 120.0
+
 
     def __init__(self):
         super().__init__()

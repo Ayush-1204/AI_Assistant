@@ -6,6 +6,8 @@ from app.services.ai.tools.base import BaseTool
 logger = logging.getLogger(__name__)
 
 class VisionAnalysisTool(BaseTool):
+    timeout_seconds = 60.0
+
     @property
     def name(self) -> str:
         return "vision_analysis"
@@ -44,11 +46,11 @@ class VisionAnalysisTool(BaseTool):
         ]
         
         try:
-            from app.dependencies import _router_instance
+            from app.dependencies import get_provider_router
             import typing
             from app.services.ai.providers.router import ProviderRouter
             
-            router_inst = typing.cast(ProviderRouter, _router_instance)
+            router_inst = typing.cast(ProviderRouter, get_provider_router())
             # The router should natively intercept `images` in the payload and dispatch to vision models
             result = await router_inst.chat(messages, intent="general")
             return result

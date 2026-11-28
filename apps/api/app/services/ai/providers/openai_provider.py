@@ -1,12 +1,20 @@
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 
 from app.services.ai.prompts import PromptBuilder
 from app.services.ai.providers.base import BaseLLMProvider
-from app.services.ai.providers.exceptions import ProviderError, ProviderTransientError
+from app.services.ai.providers.exceptions import ProviderError, ProviderRateLimitError, ProviderTransientError
+
+
+def _retry_after(response) -> float:
+    try:
+        return float(response.headers.get("retry-after", 60))
+    except (TypeError, ValueError):
+        return 60.0
 from app.services.ai.providers.metadata import ProviderMetadata
 
 
@@ -22,6 +30,18 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             "HTTP-Referer": "https://github.com/ayushverma", 
             "X-Title": "SecondBrain_AI"
         }
+        self._http: httpx.AsyncClient | None = None
+
+    @asynccontextmanager
+    async def _shared_client(self) -> AsyncIterator[httpx.AsyncClient]:
+        """One pooled client per provider so keep-alive connections are reused across calls
+        (a fresh client per request paid a new TLS handshake every time)."""
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(
+                limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+                timeout=60.0,
+            )
+        yield self._http
 
     @property
     def name(self) -> str:
@@ -42,23 +62,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         )
 
     async def check_health(self) -> bool:
-        try:
-            # We can perform a lightweight ping to the actual chat endpoint to verify it's responsive
-            payload = {
-                "model": self.model,
-                "messages": [{"role": "user", "content": "ping"}],
-                "max_tokens": 1
-            }
-            async with httpx.AsyncClient() as client:
-                res = await client.post(
-                    f"{self.base_url}/chat/completions", 
-                    headers=self.headers, 
-                    json=payload, 
-                    timeout=5.0
-                )
-                return res.status_code == 200
-        except Exception:
-            return False
+        # Health is tracked passively by ProviderRouter from real request failures;
+        # pinging every model each minute cost quota and added latency.
+        return True
 
     def _convert_tools(self, tools: list[dict] | None) -> list[dict] | None:
         if not tools:
@@ -164,12 +170,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         }
         if converted_tools:
             payload["tools"] = converted_tools
-            if intent == "SEARCH" and not any(m.get("role") == "tool" for m in flat_messages):
+            if intent.lower() == "search" and not any(m.get("role") == "tool" for m in flat_messages):
                 payload["tool_choice"] = "required"
 
         try:
-            limits = httpx.Limits(max_keepalive_connections=50, max_connections=100)
-            async with httpx.AsyncClient(limits=limits, timeout=60.0) as client:
+            async with self._shared_client() as client:
                 response = await client.post(
                     f"{self.base_url}/chat/completions",
                     headers=self.headers,
@@ -211,7 +216,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 return msg.get("content") or ""
         except httpx.HTTPStatusError as e:
             await e.response.aread()
-            if e.response.status_code in (429, 408, 500, 502, 503, 504):
+            if e.response.status_code == 429:
+                raise ProviderRateLimitError(f"{self.provider_name} rate limited (429)", retry_after=_retry_after(e.response))
+            if e.response.status_code in (408, 500, 502, 503, 504):
                 raise ProviderTransientError(f"{self.provider_name} API transient failure ({e.response.status_code}): {e.response.text}")
             else:
                 raise ProviderError(f"{self.provider_name} non-transient API failure ({e.response.status_code}): {e.response.text}")
@@ -305,12 +312,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         }
         if converted_tools:
             payload["tools"] = converted_tools
-            if intent == "SEARCH" and not any(m.get("role") == "tool" for m in flat_messages):
+            if intent.lower() == "search" and not any(m.get("role") == "tool" for m in flat_messages):
                 payload["tool_choice"] = "required"
 
         try:
-            limits = httpx.Limits(max_keepalive_connections=50, max_connections=100)
-            async with httpx.AsyncClient(limits=limits, timeout=60.0) as client:
+            async with self._shared_client() as client:
                 async with client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
@@ -370,7 +376,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                             
                         yield MockResponse(calls, "")
         except httpx.HTTPStatusError as e:
-            if e.response.status_code in (429, 408, 500, 502, 503, 504):
+            if e.response.status_code == 429:
+                raise ProviderRateLimitError(f"{self.provider_name} rate limited (429)", retry_after=_retry_after(e.response))
+            if e.response.status_code in (408, 500, 502, 503, 504):
                 raise ProviderTransientError(f"{self.provider_name} API transient streaming failure ({e.response.status_code}): {e.response.text}")
             else:
                 raise ProviderError(f"{self.provider_name} non-transient API streaming failure ({e.response.status_code}): {e.response.text}")

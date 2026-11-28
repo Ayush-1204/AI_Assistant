@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:dio/dio.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import 'ui/feedback.dart';
 
 class ApiClient {
   static const String baseUrl = 'http://localhost:8000';
@@ -13,6 +14,9 @@ class ApiClient {
   double? _lon;
   bool _isLocalOnly = false;
   http.Client? _activeStreamClient;
+
+  /// Called when an authenticated request comes back 401 (expired or invalid session).
+  void Function()? onUnauthorized;
 
   ApiClient() : _dio = Dio(BaseOptions(baseUrl: baseUrl)) {
     _dio.interceptors.add(InterceptorsWrapper(
@@ -28,6 +32,20 @@ class ApiClient {
           options.headers['X-Local-Only'] = 'True';
         }
         return handler.next(options);
+      },
+      onError: (e, handler) {
+        final status = e.response?.statusCode;
+        if (e.response == null &&
+            (e.type == DioExceptionType.connectionError ||
+                e.type == DioExceptionType.connectionTimeout ||
+                e.type == DioExceptionType.unknown)) {
+          showConnectionErrorOnce();
+        } else if (status == 401 && _authToken != null && !e.requestOptions.path.startsWith('/auth/')) {
+          onUnauthorized?.call();
+        } else if (status != null && status >= 500) {
+          showErrorToast('Server error ($status). Please try again.');
+        }
+        return handler.next(e);
       },
     ));
   }
@@ -433,35 +451,41 @@ class ApiClient {
     request.headers['Cache-Control'] = 'no-cache';
     request.body = jsonEncode(payload);
 
+    yield* _sse(request, 'Stream failed');
+  }
+
+  /// Sends an SSE request and yields each `data:` payload.
+  /// Bytes are decoded as one continuous UTF-8 stream so emoji / Hindi characters
+  /// split across network chunks are not turned into "�".
+  Stream<String> _sse(http.Request request, String failureLabel) async* {
     _activeStreamClient?.close();
-    _activeStreamClient = http.Client();
-
+    final client = http.Client();
+    _activeStreamClient = client;
     try {
-      final response = await _activeStreamClient!.send(request);
+      final response = await client.send(request);
       if (response.statusCode != 200) {
-          final err = await response.stream.bytesToString();
-          throw Exception("Stream failed: $err");
+        final body = await response.stream.bytesToString();
+        if (response.statusCode == 401 && _authToken != null) onUnauthorized?.call();
+        String detail = body;
+        try {
+          final decoded = jsonDecode(body);
+          if (decoded is Map && decoded['detail'] != null) detail = decoded['detail'].toString();
+        } catch (_) {}
+        throw Exception('$failureLabel (${response.statusCode}): $detail');
       }
-
-      String buffer = "";
-      await for (final chunk in response.stream) {
-        buffer += utf8.decode(chunk, allowMalformed: true);
-        while (buffer.contains('\n\n')) {
-          int index = buffer.indexOf('\n\n');
-          String block = buffer.substring(0, index).trim();
-          buffer = buffer.substring(index + 2);
-          
-          for (var line in block.split('\n')) {
-             line = line.trim();
-             if (line.startsWith('data: ')) {
-                 yield line.substring(6);
-             }
-          }
+      final lines = response.stream
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      await for (var line in lines) {
+        line = line.trim();
+        if (line.startsWith('data: ')) {
+          yield line.substring(6);
         }
       }
     } finally {
-      _activeStreamClient?.close();
-      _activeStreamClient = null;
+      client.close();
+      // Only clear the handle if a newer stream hasn't replaced it.
+      if (identical(_activeStreamClient, client)) _activeStreamClient = null;
     }
   }
 
@@ -483,30 +507,39 @@ class ApiClient {
     request.headers['Accept'] = 'text/event-stream';
     request.body = jsonEncode(payload);
 
-    _activeStreamClient?.close();
-    _activeStreamClient = http.Client();
+    yield* _sse(request, 'approve-plan failed');
+  }
+
+  /// GET /media/image-search — image URLs for a short query (step-by-step widget illustrations).
+  Future<List<String>> searchImages(String query, {int count = 1}) async {
     try {
-      final response = await _activeStreamClient!.send(request);
-      if (response.statusCode != 200) {
-        final err = await response.stream.bytesToString();
-        throw Exception('approve-plan failed: $err');
-      }
-      String buffer = '';
-      await for (final chunk in response.stream) {
-        buffer += utf8.decode(chunk, allowMalformed: true);
-        while (buffer.contains('\n\n')) {
-          final idx = buffer.indexOf('\n\n');
-          final block = buffer.substring(0, idx).trim();
-          buffer = buffer.substring(idx + 2);
-          for (var line in block.split('\n')) {
-            line = line.trim();
-            if (line.startsWith('data: ')) yield line.substring(6);
-          }
-        }
-      }
-    } finally {
-      _activeStreamClient?.close();
-      _activeStreamClient = null;
+      final response = await _dio.get('/media/image-search', queryParameters: {'q': query, 'count': count});
+      final images = response.data['images'];
+      return images is List ? images.map((e) => e.toString()).toList() : const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// GET /market/stock — a year of daily prices + fundamentals for the stock widget.
+  Future<Map<String, dynamic>> fetchStock(String symbol) async {
+    try {
+      final response = await _dio.get('/market/stock', queryParameters: {'symbol': symbol});
+      return Map<String, dynamic>.from(response.data as Map);
+    } on DioException catch (e) {
+      throw Exception(e.response?.data?['detail'] ?? 'Market data unavailable');
+    }
+  }
+
+  /// PATCH a widget's saved state (checklist ticks) inside an assistant message.
+  Future<void> updateWidgetState(int conversationId, int messageIndex, String widgetId, List<String> checkedIds) async {
+    try {
+      await _dio.patch(
+        '/conversations/$conversationId/messages/$messageIndex/widgets/${Uri.encodeComponent(widgetId)}',
+        data: {'checked': checkedIds},
+      );
+    } on DioException catch (e) {
+      throw Exception(e.response?.data?['detail'] ?? 'Failed to save');
     }
   }
 
@@ -535,8 +568,12 @@ class ApiClient {
       if (endRepeatAt != null) 'end_repeat_at': endRepeatAt.toUtc().toIso8601String(),
       'timezone_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,
     };
-    final response = await _dio.post('/scheduled-tasks', data: body);
-    return response.data;
+    try {
+      final response = await _dio.post('/scheduled-tasks', data: body);
+      return response.data;
+    } on DioException catch (e) {
+      throw Exception(e.response?.data?['detail'] ?? 'Failed to create scheduled job');
+    }
   }
 
   Future<dynamic> updateScheduledTask({
@@ -555,8 +592,12 @@ class ApiClient {
       if (endRepeatAt != null) 'end_repeat_at': endRepeatAt.toUtc().toIso8601String(),
       'timezone_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,
     };
-    final response = await _dio.patch('/scheduled-tasks/$id', data: body);
-    return response.data;
+    try {
+      final response = await _dio.patch('/scheduled-tasks/$id', data: body);
+      return response.data;
+    } on DioException catch (e) {
+      throw Exception(e.response?.data?['detail'] ?? 'Failed to update scheduled job');
+    }
   }
 
   Future<void> deleteScheduledTask(int id) async {

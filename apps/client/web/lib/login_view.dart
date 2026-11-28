@@ -332,7 +332,7 @@ class _ObsidianInput extends StatelessWidget {
             hintStyle: TextStyle(color: Colors.grey[700]),
             prefixIcon: Icon(icon, color: Colors.grey[600], size: 18),
             suffixIcon: onToggleObscure != null
-                ? IconButton(icon: Icon(obscureText ? Icons.visibility : Icons.visibility_off, color: Colors.grey[600], size: 18), onPressed: onToggleObscure)
+                ? IconButton(tooltip: obscureText ? 'Show password' : 'Hide password', icon: Icon(obscureText ? Icons.visibility : Icons.visibility_off, color: Colors.grey[600], size: 18), onPressed: onToggleObscure)
                 : null,
             filled: true,
             fillColor: const Color(0xFF0A0A0C).withValues(alpha: 0.8),

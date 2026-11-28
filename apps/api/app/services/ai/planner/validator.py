@@ -6,6 +6,18 @@ from app.services.ai.providers.base import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
 
+# Tools that perform an action; success is all there is to validate.
+_ACTION_TOOLS = {
+    "google_calendar", "google_gmail", "gmail_drafter", "google_drive", "google_tasks", "tasks",
+    "notes", "reminders", "expense_tracker", "habit_tracker", "browser_automation",
+    "system_control", "computer_control", "app_launcher", "mcp_execute",
+}
+# Tools whose output is exact rather than retrieved web content.
+_DETERMINISTIC_TOOLS = {
+    "get_current_time", "calculator", "get_weather", "wolfram_alpha", "execute_python_code",
+    "search_memory", "search_documents", "vision_analysis",
+}
+
 class ValidatorStage:
     """
     Evaluates the NormalizedToolResult against strict freshness, relevance, and hallucination rules.
@@ -18,12 +30,19 @@ class ValidatorStage:
         if result.confidence < 0.5:
             return ValidationReport(is_trustworthy=False, confidence_score=result.confidence, reason="Tool execution failed or returned very low confidence natively.")
 
-        action_tools = ["google_calendar", "gmail", "tasks", "google_tasks", "google_drive", "browser_automation", "system_control", "computer_control"]
-        if result.tool_name in action_tools:
+        if result.tool_name in _ACTION_TOOLS:
             return ValidationReport(
                 is_trustworthy=True,
                 confidence_score=result.confidence,
                 reason="Action tool executed successfully."
+            )
+        if result.tool_name in _DETERMINISTIC_TOOLS:
+            # Exact answers from the user's own data or a calculator/clock/weather API:
+            # an LLM relevance check adds a round-trip without catching anything.
+            return ValidationReport(
+                is_trustworthy=True,
+                confidence_score=result.confidence,
+                reason="Deterministic tool result."
             )
 
         import datetime

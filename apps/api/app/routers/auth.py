@@ -1,3 +1,4 @@
+import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -5,6 +6,7 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.exceptions import (
     InvalidCredentialsException,
     UserAlreadyExistsException,
@@ -25,6 +27,14 @@ from app.utils.security import hash_password
 
 # In-memory store for transferring volatile OAuth frontend ports across the redirect sequence
 OAUTH_METADATA: dict[str, str] = {}
+
+_LOCAL_FRONTEND_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
+
+
+def _is_allowed_frontend(url: str) -> bool:
+    """Only redirect the JWT back to a local dev frontend or an explicitly configured origin."""
+    url = url.rstrip("/")
+    return bool(_LOCAL_FRONTEND_RE.match(url)) or url in {o.rstrip("/") for o in settings.FRONTEND_ORIGINS}
 
 
 router = APIRouter(
@@ -78,9 +88,12 @@ async def login(
 
 @router.get("/google/login")
 async def google_login(
+    frontend_url: str = "http://localhost:8080",
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
+    if not _is_allowed_frontend(frontend_url):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="frontend_url is not an allowed origin")
     try:
         from app.repositories.oauth_state_repository import OAuthStateRepository
         state_repo = OAuthStateRepository(db)
@@ -89,6 +102,8 @@ async def google_login(
         repo = OAuthRepository(db)
         auth_svc = GoogleAuthService(repo)
         url = auth_svc.get_authorization_url(state=state_token)
+        # Remember where to send the browser back to once Google redirects to the callback
+        OAUTH_METADATA[state_token] = frontend_url
         return {"authorization_url": url}
     except Exception as e:
         raise HTTPException(
@@ -102,29 +117,31 @@ async def google_callback(
     state: str,
     db: AsyncSession = Depends(get_db),
 ):
-    """Account linking callback — links Google to an existing logged-in user."""
+    """Account linking callback — links Google to an existing logged-in user.
+
+    The browser arrives here from Google, so always redirect back into the app's Settings page
+    (it used to return raw JSON, leaving the user stranded outside the app).
+    """
+    from urllib.parse import quote
+
+    frontend_url = OAUTH_METADATA.pop(state, "http://localhost:8080")
+    if not _is_allowed_frontend(frontend_url):
+        frontend_url = "http://localhost:8080"
+
     try:
         from app.repositories.oauth_state_repository import OAuthStateRepository
         state_repo = OAuthStateRepository(db)
         is_valid, user_id = await state_repo.consume_state(state)
-        
+
         if not is_valid or not user_id:
-            raise ValueError("Invalid or expired OAuth state token.")
-            
+            raise ValueError("The Google link request expired. Please try again.")
+
         repo = OAuthRepository(db)
         auth_svc = GoogleAuthService(repo)
         await auth_svc.exchange_code(code, user_id)
-        return {"message": "Google account linked successfully."}
-    except ValueError as val_e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(val_e),
-        )
+        return RedirectResponse(url=f"{frontend_url}/#/settings?google=linked")
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
+        return RedirectResponse(url=f"{frontend_url}/#/settings?google=error&reason={quote(str(e)[:200])}")
 
 
 @router.get("/google/init")
@@ -138,6 +155,9 @@ async def google_init(
     No JWT required. Returns the Google authorization URL for the frontend
     to redirect the browser window to.
     """
+    if not _is_allowed_frontend(frontend_url):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="frontend_url is not an allowed origin")
+
     try:
         from app.repositories.oauth_state_repository import OAuthStateRepository
         state_repo = OAuthStateRepository(db)
@@ -230,6 +250,8 @@ async def google_auth_callback(
         
         # Retrieve frontend origin from memory and clear it
         frontend_url = OAUTH_METADATA.pop(state, "http://localhost:8080")
+        if not _is_allowed_frontend(frontend_url):
+            frontend_url = "http://localhost:8080"
         
         # Redirect back to Flutter Web with the JWT in the URL fragment
         redirect_uri = f"{frontend_url}/#/auth/callback?token={token}"

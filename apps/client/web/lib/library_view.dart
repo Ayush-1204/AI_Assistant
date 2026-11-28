@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import 'providers/library_provider.dart';
 import 'providers/auth_provider.dart';
+import 'ui/feedback.dart';
 import 'api_client.dart';
 import 'widgets/hover_zoom_image.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -21,9 +22,9 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
   String _searchQuery = '';
   bool _isGridView = false;
   
-  Set<String> _selectedSources = {'Uploaded'};
-  Set<String> _selectedFileTypes = {'Show all file types'};
-  Set<int> _selectedIds = {};
+  final Set<String> _selectedSources = {'Uploaded'};
+  final Set<String> _selectedFileTypes = {'Show all file types'};
+  final Set<int> _selectedIds = {};
   bool _showDeleted = false;
 
   void _uploadFile() async {
@@ -34,16 +35,28 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
 
     if (result != null) {
       final apiClient = ref.read(apiClientProvider);
+      final failed = <String>[];
+      var uploaded = 0;
+      showInfoToast(result.files.length == 1 ? 'Uploading ${result.files.first.name}…' : 'Uploading ${result.files.length} files…');
       for (var file in result.files) {
         if (file.bytes != null) {
           try {
             await apiClient.uploadDocument(file.name, file.bytes!, file.name);
+            uploaded++;
           } catch (e) {
             debugPrint("Upload failed: $e");
+            failed.add(file.name);
           }
+        } else {
+          failed.add(file.name);
         }
       }
       ref.invalidate(libraryProvider);
+      if (failed.isEmpty) {
+        showSuccessToast(uploaded == 1 ? 'File uploaded' : '$uploaded files uploaded');
+      } else {
+        showErrorToast("Couldn't upload ${failed.join(', ')}");
+      }
     }
   }
 
@@ -74,6 +87,7 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
+                      tooltip: 'Download',
                       icon: const Icon(Icons.download, color: Colors.white),
                       onPressed: () async {
                         final uri = Uri.parse(url);
@@ -83,6 +97,7 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                       },
                     ),
                     IconButton(
+                      tooltip: 'Close',
                       icon: const Icon(Icons.close, color: Colors.white),
                       onPressed: () => Navigator.of(context).pop(),
                     ),
@@ -108,20 +123,25 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
     try {
       await ref.read(apiClientProvider).deleteDocument(documentId, hard: _showDeleted);
       ref.invalidate(libraryProvider);
+      showSuccessToast(_showDeleted ? 'File permanently deleted' : 'File moved to trash');
     } catch (e) {
-      debugPrint("Delete failed: \$e");
+      debugPrint("Delete failed: $e");
+      showErrorToast("Couldn't delete the file — ${friendlyError(e)}");
     }
   }
 
   void _bulkDeleteDocuments() async {
     try {
+      final count = _selectedIds.length;
       await ref.read(apiClientProvider).bulkDeleteDocuments(_selectedIds.toList(), hard: _showDeleted);
+      showSuccessToast(_showDeleted ? '$count files permanently deleted' : '$count files moved to trash');
       setState(() {
         _selectedIds.clear();
       });
       ref.invalidate(libraryProvider);
     } catch (e) {
-      debugPrint("Bulk delete failed: \$e");
+      debugPrint("Bulk delete failed: $e");
+      showErrorToast("Couldn't delete the selected files — ${friendlyError(e)}");
     }
   }
 
@@ -262,10 +282,12 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                             Text('${_selectedIds.length} selected', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                             const SizedBox(width: 24),
                             IconButton(
+                              tooltip: 'Grid view',
                               icon: Icon(Icons.grid_view, color: _isGridView ? Colors.white : Colors.white.withValues(alpha: 0.5)),
                               onPressed: () => setState(() => _isGridView = true),
                             ),
                             IconButton(
+                              tooltip: 'List view',
                               icon: Icon(Icons.list, color: !_isGridView ? Colors.white : Colors.white.withValues(alpha: 0.5)),
                               onPressed: () => setState(() => _isGridView = false),
                             ),
@@ -298,10 +320,12 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                             ),
                             const Spacer(),
                             IconButton(
+                              tooltip: 'Grid view',
                               icon: Icon(Icons.grid_view, color: _isGridView ? Colors.white : Colors.white.withValues(alpha: 0.5)),
                               onPressed: () => setState(() => _isGridView = true),
                             ),
                             IconButton(
+                              tooltip: 'List view',
                               icon: Icon(Icons.list, color: !_isGridView ? Colors.white : Colors.white.withValues(alpha: 0.5)),
                               onPressed: () => setState(() => _isGridView = false),
                             ),
@@ -470,8 +494,9 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
 
   Widget _buildFileIcon(String ext, {double size = 24}) {
     Color extColor = Colors.grey;
-    if (ext == 'pdf') extColor = Colors.redAccent;
-    else if (ext == 'doc' || ext == 'docx') extColor = Colors.blueAccent;
+    if (ext == 'pdf') {
+      extColor = Colors.redAccent;
+    } else if (ext == 'doc' || ext == 'docx') extColor = Colors.blueAccent;
     else if (ext == 'xls' || ext == 'xlsx') extColor = Colors.green;
     else if (ext == 'ppt' || ext == 'pptx') extColor = Colors.orangeAccent;
     else if (ext == 'md') extColor = Colors.orange;
@@ -512,8 +537,11 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
           onTap: () {
             if (_selectedIds.isNotEmpty) {
               setState(() {
-                if (isSelected) _selectedIds.remove(docId);
-                else _selectedIds.add(docId);
+                if (isSelected) {
+                  _selectedIds.remove(docId);
+                } else {
+                  _selectedIds.add(docId);
+                }
               });
             } else {
               _openFile(doc);
@@ -611,8 +639,11 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                       GestureDetector(
                         onTap: () {
                           setState(() {
-                            if (isSelected) _selectedIds.remove(docId);
-                            else _selectedIds.add(docId);
+                            if (isSelected) {
+                              _selectedIds.remove(docId);
+                            } else {
+                              _selectedIds.add(docId);
+                            }
                           });
                         },
                         child: Container(
@@ -659,8 +690,11 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
           onTap: () {
             if (_selectedIds.isNotEmpty) {
               setState(() {
-                if (isSelected) _selectedIds.remove(docId);
-                else _selectedIds.add(docId);
+                if (isSelected) {
+                  _selectedIds.remove(docId);
+                } else {
+                  _selectedIds.add(docId);
+                }
               });
             } else {
               _openFile(doc);
@@ -783,8 +817,11 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                     child: GestureDetector(
                       onTap: () {
                         setState(() {
-                          if (isSelected) _selectedIds.remove(docId);
-                          else _selectedIds.add(docId);
+                          if (isSelected) {
+                            _selectedIds.remove(docId);
+                          } else {
+                            _selectedIds.add(docId);
+                          }
                         });
                       },
                       child: Container(

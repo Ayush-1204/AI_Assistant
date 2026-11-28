@@ -24,9 +24,10 @@ from app.services.ai.providers.strategies import (
 
 logger = logging.getLogger(__name__)
 
-class ProviderHealthCache(TypedDict):
+class ProviderHealthCache(TypedDict, total=False):
     is_healthy: bool
     last_checked: float
+    retry_at: float
 
 class TokenBucket:
     def __init__(self, capacity: int, refill_period: float):
@@ -86,17 +87,21 @@ class ProviderRouter(BaseLLMProvider):
         else:
             self.strategy = FixedProviderStrategy(self.settings.default_provider)
             
+        # Every name here must be registered in dependencies.get_provider_router(); unknown
+        # intents use the "general" chain.
         self.intent_strategy = IntentBasedRoutingStrategy({
-            "voice": ["groq-llama-3.1-8b-instant", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "ollama-default"],
-            "dashboard": ["groq-llama-3.1-8b-instant", "groq-qwen3-32b", "gemini-3.1-flash-lite", "gemini-2.5-flash"],
+            # Small utility calls (intent classification) where latency matters most
+            "fast": ["groq-gpt-oss-20b", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"],
+            "voice": ["groq-gpt-oss-20b", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"],
+            "dashboard": ["groq-gpt-oss-20b", "gemini-3.1-flash-lite", "gemini-2.5-flash"],
             "long_doc": ["openrouter-gpt-oss-120b", "gemini-3.5-flash", "gemini-2.5-flash"],
-            "coding": ["groq-qwen3.6-27b", "groq-qwen3-32b", "ollama-coder", "gemini-3.5-flash"],
-            "reasoning": ["groq-compound", "groq-compound-mini", "openrouter-gpt-oss-safeguard-20b", "gemini-3.5-flash"],
-            "vision": ["openrouter-orpheus-vl-english", "gemini-3.5-flash"],
-            "structured": ["gemini-3.1-flash-lite", "gemini-2.5-flash", "groq-qwen3.6-27b"],
-            "general": ["groq-llama-3.1-8b-instant", "groq-qwen3.6-27b", "gemini-flash", "groq-qwen3-32b", "ollama-default"]
+            "coding": ["groq-qwen3.8-27b", "groq-gpt-oss-120b", "gemini-3.5-flash"],
+            "reasoning": ["groq-gpt-oss-120b", "openrouter-gpt-oss-120b", "gemini-3.5-flash"],
+            "vision": ["gemini-3.5-flash", "gemini-flash"],
+            "structured": ["gemini-3.1-flash-lite", "gemini-2.5-flash", "groq-gpt-oss-20b"],
+            "general": ["gemini-flash", "gemini-3.5-flash", "groq-gpt-oss-120b", "openrouter-gpt-oss-120b"],
         })
-            
+
         self.lb_type = self.settings.load_balancing_strategy
         self.lb_strategy: LoadBalancingStrategy | None = None
         if self.lb_type == "round_robin":
@@ -109,9 +114,9 @@ class ProviderRouter(BaseLLMProvider):
         self.providers[name] = provider
         self._health_cache[name] = {"is_healthy": True, "last_checked": 0.0}
         
-        if "groq-llama" in name.lower():
-            # Groq Llama 3.3 70B: $0.59 / $0.79 per 1M tokens
-            self.budgets[name] = ProviderBudget(rpm=30, tpm=6000, cost_per_m_input=0.59, cost_per_m_output=0.79)
+        if name.lower().startswith("groq-"):
+            # Groq free tier: ~30 RPM / 8K TPM per model
+            self.budgets[name] = ProviderBudget(rpm=30, tpm=8000, cost_per_m_input=0.1, cost_per_m_output=0.5)
         elif "gemini-3.1-flash-lite" in name.lower():
             self.budgets[name] = ProviderBudget(rpm=500, tpm=250000, cost_per_m_input=0.075, cost_per_m_output=0.3)
         elif "gemini-3.5-flash" in name.lower():
@@ -140,20 +145,27 @@ class ProviderRouter(BaseLLMProvider):
         return False
 
     async def _is_provider_healthy(self, name: str) -> bool:
+        """Passive health: a provider is healthy unless a real call failed recently.
+
+        Providers are marked unhealthy by _mark_unhealthy() when a request fails, and are
+        retried automatically once health_check_interval seconds have passed. No ping
+        requests are made (they cost quota and the Gemini SDK ping was blocking).
+        """
         cache = self._health_cache.get(name)
-        if not cache: return False
-        
-        now = time.time()
-        if now - cache["last_checked"] > self.settings.health_check_interval:
-            provider = self.providers[name]
-            was_healthy = cache["is_healthy"]
-            cache["is_healthy"] = await provider.check_health()
-            cache["last_checked"] = now
-            
-            if was_healthy != cache["is_healthy"]:
-                logger.info("Provider health transition mapped", extra={"provider": name, "healthy": cache["is_healthy"]})
-                
+        if not cache:
+            return False
+        retry_at = cache.get("retry_at") or cache["last_checked"] + self.settings.health_check_interval
+        if not cache["is_healthy"] and time.time() >= retry_at:
+            cache["is_healthy"] = True
+            logger.info(f"[ProviderRouter] Cooldown elapsed, re-enabling provider '{name}'")
         return cache["is_healthy"]
+
+    def _mark_unhealthy(self, name: str, retry_after: float | None = None) -> None:
+        if name in self._health_cache:
+            now = time.time()
+            self._health_cache[name]["is_healthy"] = False
+            self._health_cache[name]["last_checked"] = now
+            self._health_cache[name]["retry_at"] = now + (retry_after if retry_after is not None else self.settings.health_check_interval)
 
     async def _get_available_providers(self, requires_vision: bool = False) -> list[str]:
         local_override = getattr(self.settings, "LOCAL_ONLY_MODE", False)
@@ -163,11 +175,7 @@ class ProviderRouter(BaseLLMProvider):
             if not (local_override and "ollama" not in name.lower())
         ]
         
-        # Concurrently check health to avoid sequential 5s blocking timeouts
-        health_results = await asyncio.gather(
-            *[self._is_provider_healthy(name) for name in provider_names],
-            return_exceptions=True
-        )
+        health_results = [await self._is_provider_healthy(name) for name in provider_names]
         
         available = []
         vision_available = []
@@ -281,14 +289,10 @@ class ProviderRouter(BaseLLMProvider):
                         await asyncio.sleep(self.settings.retry_backoff * (2 ** attempt))
                     else:
                         logger.warning(f"Provider {provider.name} exhausted retries falling over safely.")
-                        if provider.name in self._health_cache:
-                            self._health_cache[provider.name]["is_healthy"] = False
-                            self._health_cache[provider.name]["last_checked"] = time.time()
+                        self._mark_unhealthy(provider.name)
                 except ProviderError as e:
-                    logger.error(f"Non-transient rejection spanning {provider.name}. Dropping.", extra={"error": str(e)})
-                    if provider.name in self._health_cache:
-                        self._health_cache[provider.name]["is_healthy"] = False
-                        self._health_cache[provider.name]["last_checked"] = time.time()
+                    logger.warning(f"Provider {provider.name} rejected the call, falling over: {e}")
+                    self._mark_unhealthy(provider.name, getattr(e, "retry_after", None))
                     break
                     
         raise AllProvidersFailedError("All providers fallback chain entirely failed.")
@@ -320,11 +324,11 @@ class ProviderRouter(BaseLLMProvider):
             self.budgets[provider.name].consume(estimated_tokens)
             
             for attempt in range(self.settings.retry_count):
+                found_first_chunk = False
                 try:
                     start_time = time.perf_counter()
                     stream = provider.stream_chat(messages, tools=tools, intent=intent)
                     
-                    found_first_chunk = False
                     output_tokens = 0
                     async for chunk in stream:
                         found_first_chunk = True
@@ -341,19 +345,23 @@ class ProviderRouter(BaseLLMProvider):
                         break
                         
                 except ProviderTransientError as e:
+                    if found_first_chunk:
+                        # Output already reached the client: retrying or falling over would repeat it.
+                        logger.error(f"Stream from {provider.name} failed mid-response; not retrying", extra={"error": str(e)})
+                        self._mark_unhealthy(provider.name)
+                        raise
                     logger.warning(f"Transient streaming error overriding {provider.name}", extra={"attempt": attempt + 1, "error": str(e)})
                     if attempt < self.settings.retry_count - 1:
                         await asyncio.sleep(self.settings.retry_backoff * (2 ** attempt))
                     else:
                         logger.warning(f"Provider {provider.name} exhausted streaming retries falling over.")
-                        if provider.name in self._health_cache:
-                            self._health_cache[provider.name]["is_healthy"] = False
-                            self._health_cache[provider.name]["last_checked"] = time.time()
+                        self._mark_unhealthy(provider.name)
                 except ProviderError as e:
-                    logger.error(f"Non-transient streaming rejection skipping {provider.name}.", extra={"error": str(e)})
-                    if provider.name in self._health_cache:
-                        self._health_cache[provider.name]["is_healthy"] = False
-                        self._health_cache[provider.name]["last_checked"] = time.time()
+                    if found_first_chunk:
+                        self._mark_unhealthy(provider.name)
+                        raise
+                    logger.warning(f"Provider {provider.name} rejected the stream, falling over: {e}")
+                    self._mark_unhealthy(provider.name, getattr(e, "retry_after", None))
                     break
 
         raise AllProvidersFailedError("All providers failed establishing stream pipelines.")
